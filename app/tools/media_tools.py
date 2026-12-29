@@ -105,7 +105,7 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
         subtitle: str = "DEV + CREATOR AUTOMATION",
     ) -> Dict[str, Any]:
         dur = max(2, min(int(duration_seconds), 30))
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
         # Render a crisp 1280x720 studio slate with Pillow (avoids missing drawtext fonts)
@@ -194,7 +194,7 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
         src = settings.resolve_workspace_path(input_path)
         if not src.exists():
             return {"ok": False, "error": f"Input video not found: {input_path}"}
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
         cmd = [
@@ -236,7 +236,7 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
         src = settings.resolve_workspace_path(input_path)
         if not src.exists():
             return {"ok": False, "error": f"Input video not found: {input_path}"}
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
         if mode == "center_crop":
@@ -287,7 +287,7 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
             if not p.exists():
                 return {"ok": False, "error": f"Input video not found: {p}"}
 
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
         cmd = ["ffmpeg", "-y"]
@@ -333,7 +333,7 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
         if not srt.exists():
             return {"ok": False, "error": f"SRT subtitle file not found: {srt_path}"}
 
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
         escaped_srt = str(srt).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
@@ -374,7 +374,7 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
         if not aud.exists():
             return {"ok": False, "error": f"Audio not found: {audio_path}"}
 
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         vol = max(0.05, min(float(audio_volume), 2.5))
 

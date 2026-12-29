@@ -516,3 +516,66 @@ def test_default_model_names_match_current_official_docs(tmp_path: Path, monkeyp
     for deprecated in ("gemini-2.5-flash", "gpt-4o-mini", "claude-sonnet-4-20250514"):
         assert deprecated not in env_example
 
+
+# ---------- Fix: Every media & content write tool refuses .git paths ----------
+
+
+@pytest.mark.asyncio
+async def test_media_and_content_write_tools_refuse_dot_git_paths(tmp_path: Path):
+    from app.tools.content_tools import register_content_tools
+    from app.tools.media_tools import register_media_tools
+
+    cfg = Settings(
+        workspace_dir=tmp_path / "ws",
+        db_path=tmp_path / "data" / "media_git.db",
+        access_token=SECRET_TOKEN,
+    )
+    git_dir = cfg.workspace_dir / ".git"
+    git_dir.mkdir(parents=True, exist_ok=True)
+    git_symlink = cfg.workspace_dir / "media" / "git_symlink"
+    git_symlink.symlink_to(git_dir)
+
+    # Seed valid input files so each tool reaches output_path validation
+    (cfg.workspace_dir / "media" / "in1.mp4").write_bytes(b"fake-video-1")
+    (cfg.workspace_dir / "media" / "in2.mp4").write_bytes(b"fake-video-2")
+    (cfg.workspace_dir / "media" / "in.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+    (cfg.workspace_dir / "media" / "in.mp3").write_bytes(b"fake-audio")
+
+    reg = ToolRegistry()
+    register_media_tools(reg, cfg)
+    register_content_tools(reg, cfg)
+
+    # Every file-writing tool in media_tools.py (6) and content_tools.py (4)
+    tool_invocations = [
+        ("create_demo_video", {"duration_seconds": 2, "title": "TEST"}),
+        ("trim_video", {"input_path": "media/in1.mp4", "start_seconds": 0, "duration_seconds": 1}),
+        ("reframe_shorts_9_16", {"input_path": "media/in1.mp4", "mode": "blur_bg"}),
+        ("merge_videos", {"input_paths": ["media/in1.mp4", "media/in2.mp4"]}),
+        ("burn_subtitles", {"input_path": "media/in1.mp4", "srt_path": "media/in.srt"}),
+        ("mix_audio", {"video_path": "media/in1.mp4", "audio_path": "media/in.mp3"}),
+        ("generate_voiceover", {"text": "Hello world"}),
+        ("create_script_outline", {"topic": "Security"}),
+        ("generate_srt_captions", {"lines": ["Line one"]}),
+        ("create_thumbnail_card", {"title": "SECURITY"}),
+    ]
+
+    bad_targets = [
+        ".git/pwned.out",
+        ".GIT/hooks/pre-commit",
+        "media/git_symlink/config",
+    ]
+
+    for tool_name, base_args in tool_invocations:
+        for bad_out in bad_targets:
+            args = {**base_args, "output_path": bad_out}
+            res = await reg.execute(tool_name, args)
+            assert res["ok"] is False, f"{tool_name} should refuse output_path={bad_out}"
+            err = str(res.get("error", ""))
+            assert "Access denied" in err and ".git" in err.lower(), (
+                f"{tool_name} failed for unexpected reason on {bad_out}: {err}"
+            )
+
+    # Confirm nothing was written into .git
+    assert list(git_dir.iterdir()) == []
+
+

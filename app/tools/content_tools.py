@@ -53,7 +53,7 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         if not clean_text:
             return {"ok": False, "error": "Voiceover text cannot be empty."}
 
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         api_key = settings.get_key("ELEVENLABS_API_KEY")
         elevenlabs_note = ""
@@ -149,7 +149,7 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         format: str = "shorts",
         output_path: str = "scripts/script_outline.md",
     ) -> Dict[str, Any]:
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         fmt = format.lower().strip()
         is_short = fmt in ("shorts", "short", "reels", "tiktok")
@@ -199,7 +199,7 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
     ) -> Dict[str, Any]:
         if not lines:
             return {"ok": False, "error": "Provide at least one caption line."}
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         step = max(0.5, float(seconds_per_line))
 
@@ -229,7 +229,7 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         badge: str = "AGENT # STUDIO",
         output_path: str = "media/thumbnail.png",
     ) -> Dict[str, Any]:
-        out = settings.resolve_workspace_path(output_path)
+        out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
         img = Image.new("RGB", (1280, 720), color=(15, 18, 22))
