@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AGENT # — Tri-Core Personal AI Agent for Developers & Creators</title>
+  <meta name="description" content="Personal AI agent combining Gemini, OpenAI, and Anthropic with real developer, FFmpeg video editing, content creation, and workflow automation tools." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e8863e'/%3E%3Ctext x='16' y='21' font-family='sans-serif' font-size='14' font-weight='700' text-anchor='middle' fill='%23121417'%3EA%23%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation & Session Rail -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-header">
+        <div class="brand-mark" aria-hidden="true">A#</div>
+        <div class="brand-copy">
+          <div class="brand-title">AGENT #</div>
+          <div class="brand-sub">Tri-Core Dev &amp; Creator Agent</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Workspace Views">
+        <button class="nav-btn active" id="nav-chat" data-view="chat">
+          <span class="nav-icon">&#9673;</span>
+          <span>Studio Chat</span>
+        </button>
+        <button class="nav-btn" id="nav-workflows" data-view="workflows">
+          <span class="nav-icon">&#9881;</span>
+          <span>Workflows &amp; Tasks</span>
+        </button>
+        <button class="nav-btn" id="nav-media" data-view="media">
+          <span class="nav-icon">&#9654;</span>
+          <span>Media &amp; Files</span>
+        </button>
+      </nav>
+
+      <section class="sidebar-section">
+        <div class="section-label">Active Skill Pack</div>
+        <select id="skill-select" class="select-input" aria-label="Select Skill Pack"></select>
+        <p class="skill-tagline" id="skill-tagline"></p>
+      </section>
+
+      <section class="sidebar-section sessions-section">
+        <div class="section-row">
+          <span class="section-label">Sessions</span>
+          <button class="btn-ghost-sm" id="btn-new-session" title="New Session">+ New</button>
+        </div>
+        <div class="session-list" id="session-list"></div>
+      </section>
+
+      <section class="sidebar-footer">
+        <button class="provider-strip" id="btn-open-settings-footer" title="Configure Gemini, OpenAI, Anthropic & ElevenLabs">
+          <div class="provider-dots" id="provider-dots"></div>
+          <span class="provider-strip-label">Models &amp; Keys</span>
+        </button>
+      </section>
+    </aside>
+
+    <!-- Main Center Workspace -->
+    <main class="main-stage">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-heading" id="topbar-title">Studio Chat</h1>
+          <span class="meta-tag" id="topbar-tools-badge">23 tools active</span>
+        </div>
+
+        <div class="topbar-controls">
+          <label class="mode-control" for="mode-select">
+            <span class="mode-label">Router</span>
+            <select id="mode-select" class="select-compact" aria-label="Select LLM Router Mode">
+              <option value="auto">Tri-Core Auto (Best Fit)</option>
+              <option value="ensemble">Combine All 3 (Ensemble)</option>
+              <option value="anthropic">Anthropic Claude</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI GPT</option>
+              <option value="local">Local Tool Runner</option>
+            </select>
+          </label>
+          <button class="btn-secondary" id="btn-toggle-inspector" title="Toggle Tool Inspector">
+            Tool Trace
+          </button>
+          <button class="btn-primary" id="btn-open-settings">
+            API Keys
+          </button>
+        </div>
+      </header>
+
+      <!-- VIEW 1: Studio Chat -->
+      <section class="view-panel active" id="view-chat">
+        <div class="chat-stream" id="chat-stream">
+          <!-- Messages rendered dynamically -->
+        </div>
+
+        <form class="composer" id="chat-form">
+          <div class="composer-row">
+            <label class="upload-trigger" for="chat-file-upload" title="Upload video, audio, image, or code file into workspace">
+              <input type="file" id="chat-file-upload" hidden />
+              <span>+ File</span>
+            </label>
+            <textarea
+              id="chat-input"
+              rows="1"
+              placeholder="Ask AGENT # to edit videos, write code, generate voiceovers, or automate a workflow..."
+              aria-label="Message AGENT #"
+            ></textarea>
+            <button type="submit" class="btn-send" id="btn-send">Send</button>
+          </div>
+          <div class="composer-hint" id="composer-status">
+            Enter to send &middot; Shift+Enter for new line &middot; Supports Gemini + OpenAI + Anthropic + Local FFmpeg/Dev Tools
+          </div>
+        </form>
+      </section>
+
+      <!-- VIEW 2: Workflows, Tasks & Memory -->
+      <section class="view-panel" id="view-workflows">
+        <div class="workspace-scroll">
+          <div class="panel-grid">
+            <article class="surface-block">
+              <div class="block-header">
+                <div>
+                  <h2>Automated Workflows</h2>
+                  <p class="muted">Multi-step pipelines you can trigger with one click or from chat.</p>
+                </div>
+                <button class="btn-secondary" id="btn-refresh-workflows">Refresh</button>
+              </div>
+              <div id="workflows-list" class="stack-list"></div>
+              <div id="workflow-run-output" class="workflow-output hidden"></div>
+            </article>
+
+            <article class="surface-block">
+              <div class="block-header">
+                <div>
+                  <h2>Creator &amp; Dev Task Board</h2>
+                  <p class="muted">Track coding sprints, edit queues, and publish checklists.</p>
+                </div>
+              </div>
+              <form class="inline-form" id="task-create-form">
+                <input type="text" id="task-title-input" class="text-input" placeholder="Add a coding or editing task..." required />
+                <select id="task-cat-input" class="select-compact">
+                  <option value="dev">Dev</option>
+                  <option value="editing">Editing</option>
+                  <option value="content">Content</option>
+                  <option value="general">General</option>
+                </select>
+                <select id="task-prio-input" class="select-compact">
+                  <option value="high">High</option>
+                  <option value="medium" selected>Med</option>
+                  <option value="low">Low</option>
+                </select>
+                <button type="submit" class="btn-primary">Add</button>
+              </form>
+              <div id="tasks-list" class="stack-list"></div>
+            </article>
+          </div>
+
+          <article class="surface-block memory-block">
+            <div class="block-header">
+              <div>
+                <h2>Persistent Agent Memory</h2>
+                <p class="muted">Brand rules, coding standards, and creator preferences injected into every turn.</p>
+              </div>
+            </div>
+            <form class="inline-form" id="memory-create-form">
+              <input type="text" id="mem-key-input" class="text-input mem-key" placeholder="Key (e.g. video_style)" required />
+              <input type="text" id="mem-val-input" class="text-input" placeholder="Preference or context to remember..." required />
+              <button type="submit" class="btn-secondary">Save</button>
+            </form>
+            <div id="memory-list" class="memory-grid"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 3: Media & Files Lab -->
+      <section class="view-panel" id="view-media">
+        <div class="workspace-scroll">
+          <article class="surface-block">
+            <div class="block-header">
+              <div>
+                <h2>Workspace Media &amp; Project Files</h2>
+                <p class="muted">Preview generated videos, 9:16 Shorts, voiceovers, thumbnails, scripts, and code.</p>
+              </div>
+              <div class="block-actions">
+                <label class="btn-primary upload-btn-label" for="media-tab-upload">
+                  <input type="file" id="media-tab-upload" hidden />
+                  Upload Asset
+                </label>
+                <button class="btn-secondary" id="btn-refresh-files">Refresh</button>
+              </div>
+            </div>
+            <div id="media-gallery" class="media-gallery"></div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <!-- Right Live Tool & Router Inspector -->
+    <aside class="inspector" id="inspector-panel">
+      <div class="inspector-header">
+        <div>
+          <div class="inspector-title">Live Tool &amp; Router Log</div>
+          <div class="inspector-sub" id="inspector-status">Idle — ready</div>
+        </div>
+        <button class="btn-ghost-sm" id="btn-clear-trace">Clear</button>
+      </div>
+
+      <div class="trace-feed" id="trace-feed">
+        <div class="trace-empty">
+          Send a prompt or run a quick action below to watch Tri-Core LLM routing and real tool executions stream live.
+        </div>
+      </div>
+
+      <div class="quick-actions-box">
+        <div class="section-label">One-Click Studio Actions</div>
+        <div class="quick-action-grid">
+          <button class="quick-btn" data-prompt="Create a 6-second demo video, reframe it to 9:16 Shorts, and generate a thumbnail card">
+            Demo Clip &rarr; 9:16 Shorts
+          </button>
+          <button class="quick-btn" data-prompt="Write a 45-second YouTube Shorts script about building a multi-LLM AI agent and save it">
+            Draft Shorts Script
+          </button>
+          <button class="quick-btn" data-prompt="List workspace files and check git status">
+            Inspect Code &amp; Git
+          </button>
+          <button class="quick-btn" data-prompt="Generate a voiceover saying 'Welcome back builders, AGENT # is live and ready to ship.'">
+            Generate Voiceover
+          </button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Settings Modal: Configure Gemini + OpenAI + Anthropic + ElevenLabs -->
+  <div class="modal-backdrop hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="settings-modal-title">Tri-Core LLM &amp; Tool Configuration</h2>
+          <p class="muted">Connect 1, 2, or all 3 LLMs — AGENT # routes automatically and fails over with zero downtime.</p>
+        </div>
+        <button class="btn-ghost-sm" id="btn-close-settings" aria-label="Close settings">&times;</button>
+      </div>
+
+      <form id="settings-form" class="settings-form">
+        <div class="provider-field-group">
+          <div class="provider-field-head">
+            <strong>Anthropic Claude</strong>
+            <span class="status-pill" id="status-anthropic">Not set</span>
+          </div>
+          <div class="field-pair">
+            <input type="password" id="key-anthropic" class="text-input" placeholder="ANTHROPIC_API_KEY (leave blank to keep current)" autocomplete="off" />
+            <input type="text" id="model-anthropic" class="text-input model-input" placeholder="claude-sonnet-4-20250514" />
+          </div>
+        </div>
+
+        <div class="provider-field-group">
+          <div class="provider-field-head">
+            <strong>Google Gemini</strong>
+            <span class="status-pill" id="status-gemini">Not set</span>
+          </div>
+          <div class="field-pair">
+            <input type="password" id="key-gemini" class="text-input" placeholder="GEMINI_API_KEY (leave blank to keep current)" autocomplete="off" />
+            <input type="text" id="model-gemini" class="text-input model-input" placeholder="gemini-2.5-flash" />
+          </div>
+        </div>
+
+        <div class="provider-field-group">
+          <div class="provider-field-head">
+            <strong>OpenAI</strong>
+            <span class="status-pill" id="status-openai">Not set</span>
+          </div>
+          <div class="field-pair">
+            <input type="password" id="key-openai" class="text-input" placeholder="OPENAI_API_KEY (leave blank to keep current)" autocomplete="off" />
+            <input type="text" id="model-openai" class="text-input model-input" placeholder="gpt-4o-mini" />
+          </div>
+        </div>
+
+        <div class="provider-field-group">
+          <div class="provider-field-head">
+            <strong>ElevenLabs Voiceover</strong>
+            <span class="status-pill" id="status-elevenlabs">Not set</span>
+          </div>
+          <input type="password" id="key-elevenlabs" class="text-input" placeholder="ELEVENLABS_API_KEY (leave blank to keep current)" autocomplete="off" />
+        </div>
+
+        <div class="modal-footer">
+          <span class="muted" id="settings-feedback">Keys stay in server memory and are never printed in responses.</span>
+          <div class="modal-footer-btns">
+            <button type="button" class="btn-secondary" id="btn-cancel-settings">Cancel</button>
+            <button type="submit" class="btn-primary">Save &amp; Activate</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

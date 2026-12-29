@@ -1,0 +1,831 @@
+/* ForgePilot Frontend Controller — SSE Streaming, Tool Inspector, Multi-LLM Router & Media Studio */
+
+const state = {
+  sessions: [],
+  activeSessionId: null,
+  skills: [],
+  activeSkillId: "tri_core_studio",
+  mode: "auto",
+  providers: {},
+  tools: [],
+  streaming: false,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+function escHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderMarkdown(md) {
+  if (!md) return "";
+  let text = escHtml(md);
+
+  // Code fences
+  text = text.replace(/```([\w-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    return `<pre><code>${code.trim()}</code></pre>`;
+  });
+
+  // Inline code
+  text = text.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  // Bold
+  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  // Italic
+  text = text.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  // Headings
+  text = text.replace(/^### (.+)$/gm, "<h3>$1</h3>");
+  text = text.replace(/^## (.+)$/gm, "<h2>$1</h2>");
+  text = text.replace(/^# (.+)$/gm, "<h1>$1</h1>");
+  // Blockquotes
+  text = text.replace(/^&gt; (.+)$/gm, "<blockquote>$1</blockquote>");
+  // Bullet lists
+  text = text.replace(/(?:^- .+(?:\n|$))+/gm, (block) => {
+    const items = block
+      .trim()
+      .split("\n")
+      .map((line) => `<li>${line.replace(/^- /, "")}</li>`)
+      .join("");
+    return `<ul>${items}</ul>`;
+  });
+  // Line breaks
+  text = text.replace(/\n\n/g, "</p><p>");
+  text = `<p>${text}</p>`.replace(/<p>\s*<(h[1-3]|ul|pre|blockquote)/g, "<$1").replace(/<\/(h[1-3]|ul|pre|blockquote)>\s*<\/p>/g, "</$1>");
+  return text;
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const err = await res.json();
+      detail = err.detail || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+/* ---------- Boot & Config ---------- */
+
+async function init() {
+  bindEvents();
+  const cfg = await api("/api/config");
+  state.providers = cfg.providers || {};
+  state.skills = cfg.skills || [];
+  state.tools = cfg.tools || [];
+
+  $("#topbar-tools-badge").textContent = `${state.tools.length} tools active`;
+  renderSkills();
+  renderProviders();
+  await loadSessions();
+  await Promise.all([loadWorkflows(), loadTasks(), loadMemory(), loadFiles()]);
+}
+
+function renderSkills() {
+  const sel = $("#skill-select");
+  sel.innerHTML = state.skills
+    .map((s) => `<option value="${escHtml(s.id)}">${escHtml(s.name)}</option>`)
+    .join("");
+  sel.value = state.activeSkillId;
+  updateSkillTagline();
+}
+
+function updateSkillTagline() {
+  const skill = state.skills.find((s) => s.id === state.activeSkillId);
+  if (skill) {
+    $("#skill-tagline").textContent = skill.tagline;
+  }
+}
+
+function renderProviders() {
+  const p = state.providers;
+  const order = [
+    ["anthropic", "Claude"],
+    ["gemini", "Gemini"],
+    ["openai", "OpenAI"],
+    ["elevenlabs", "ElevenLabs"],
+  ];
+  $("#provider-dots").innerHTML = order
+    .map(([key, label]) => {
+      const ok = p[key]?.configured;
+      return `<span class="p-dot ${ok ? "online" : ""}" title="${label}: ${ok ? "Connected" : "Not configured"}"></span>`;
+    })
+    .join("");
+
+  // Modal status badges
+  for (const [key] of order) {
+    const el = $(`#status-${key}`);
+    if (!el) continue;
+    const ok = p[key]?.configured;
+    el.textContent = ok ? "Connected" : "Not set";
+    el.className = `status-pill ${ok ? "ready" : ""}`;
+  }
+
+  if (p.anthropic?.model) $("#model-anthropic").value = p.anthropic.model;
+  if (p.gemini?.model) $("#model-gemini").value = p.gemini.model;
+  if (p.openai?.model) $("#model-openai").value = p.openai.model;
+}
+
+/* ---------- Sessions & Chat ---------- */
+
+async function loadSessions() {
+  const data = await api("/api/sessions");
+  state.sessions = data.sessions || [];
+  if (!state.activeSessionId && state.sessions.length) {
+    state.activeSessionId = state.sessions[0].id;
+  }
+  renderSessionsList();
+  if (state.activeSessionId) {
+    await selectSession(state.activeSessionId);
+  }
+}
+
+function renderSessionsList() {
+  const list = $("#session-list");
+  list.innerHTML = state.sessions
+    .map(
+      (s) => `
+      <div class="session-item ${s.id === state.activeSessionId ? "active" : ""}" data-id="${escHtml(s.id)}">
+        <span class="session-title">${escHtml(s.title)}</span>
+        <button class="session-del" data-del="${escHtml(s.id)}" title="Delete session">&times;</button>
+      </div>`
+    )
+    .join("");
+}
+
+async function selectSession(sessionId) {
+  state.activeSessionId = sessionId;
+  renderSessionsList();
+  const detail = await api(`/api/sessions/${sessionId}`);
+  const sess = detail.session;
+  state.activeSkillId = sess.skill_id || "tri_core_studio";
+  state.mode = sess.mode || "auto";
+  $("#skill-select").value = state.activeSkillId;
+  $("#mode-select").value = state.mode;
+  updateSkillTagline();
+  renderMessages(detail.messages || []);
+}
+
+function renderMessages(messages) {
+  const container = $("#chat-stream");
+  if (!messages.length) {
+    const skill = state.skills.find((s) => s.id === state.activeSkillId) || state.skills[0];
+    const prompts = (skill?.quick_prompts || []).slice(0, 4);
+    container.innerHTML = `
+      <div class="empty-welcome">
+        <h2>Build, Edit, and Automate in One Studio</h2>
+        <p><strong>AGENT #</strong> combines <strong>Gemini</strong>, <strong>OpenAI</strong>, and <strong>Anthropic</strong> with real developer, FFmpeg video editing, ElevenLabs voiceover, and workflow tools.</p>
+        <div class="starter-grid">
+          ${prompts
+            .map(
+              (pr, idx) => `
+            <button class="starter-card" data-starter="${escHtml(pr)}">
+              <span class="starter-card-label">Workflow 0${idx + 1}</span>
+              ${escHtml(pr)}
+            </button>`
+            )
+            .join("")}
+        </div>
+      </div>`;
+    return;
+  }
+
+  container.innerHTML = messages.map((m) => buildMessageHtml(m)).join("");
+  container.scrollTop = container.scrollHeight;
+}
+
+function extractAssetsFromTrace(trace) {
+  const assets = [];
+  const seen = new Set();
+  for (const item of trace || []) {
+    const r = item.result || {};
+    if (r.output_url && !seen.has(r.output_url)) {
+      seen.add(r.output_url);
+      assets.push({
+        url: r.output_url,
+        path: r.output_path || r.output_url,
+        media_type: r.media_type || guessMediaType(r.output_path || ""),
+      });
+    }
+    if (Array.isArray(r.step_results)) {
+      for (const sr of r.step_results) {
+        const sub = sr.result || {};
+        if (sub.output_url && !seen.has(sub.output_url)) {
+          seen.add(sub.output_url);
+          assets.push({
+            url: sub.output_url,
+            path: sub.output_path || sub.output_url,
+            media_type: sub.media_type || guessMediaType(sub.output_path || ""),
+          });
+        }
+      }
+    }
+  }
+  return assets;
+}
+
+function guessMediaType(path) {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov")) return "video";
+  if (lower.endsWith(".mp3") || lower.endsWith(".wav")) return "audio";
+  if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".webp")) return "image";
+  return "file";
+}
+
+function buildAssetPreviewCard(asset) {
+  const bustUrl = `${asset.url}&t=${Date.now()}`;
+  let preview = "";
+  if (asset.media_type === "video") {
+    preview = `<video controls preload="metadata" src="${escHtml(bustUrl)}"></video>`;
+  } else if (asset.media_type === "audio") {
+    preview = `<audio controls src="${escHtml(bustUrl)}"></audio>`;
+  } else if (asset.media_type === "image") {
+    preview = `<img src="${escHtml(bustUrl)}" alt="${escHtml(asset.path)}" />`;
+  } else {
+    return "";
+  }
+  return `
+    <div class="asset-preview-card">
+      ${preview}
+      <div class="asset-preview-caption">
+        <span>${escHtml(asset.path)}</span>
+        <a href="${escHtml(asset.url)}" target="_blank" rel="noopener">Open</a>
+      </div>
+    </div>`;
+}
+
+function buildMessageHtml(m) {
+  if (m.role === "user") {
+    return `
+      <div class="msg-row user">
+        <div class="msg-bubble">${escHtml(m.content).replace(/\n/g, "<br>")}</div>
+      </div>`;
+  }
+
+  const prov = (m.provider || "local").toLowerCase();
+  const badgeCls = prov.includes("tri-core") ? "ensemble" : prov === "local" ? "local" : "";
+  const assets = extractAssetsFromTrace(m.tool_trace).map(buildAssetPreviewCard).filter(Boolean).join("");
+  const toolsHtml = (m.tool_trace || [])
+    .map((t) => {
+      const ok = t.result?.ok !== false;
+      const ms = t.result?.duration_ms ?? 0;
+      return `<span class="tool-chip ${ok ? "" : "fail"}">${escHtml(t.tool)} &middot; ${ms}ms</span>`;
+    })
+    .join("");
+
+  const ensembleHtml =
+    Array.isArray(m.ensemble_notes) && m.ensemble_notes.length > 1
+      ? `<details style="margin-top:10px;font-size:12px;color:var(--text-secondary)">
+           <summary style="cursor:pointer">Tri-Core Ensemble Perspectives (${m.ensemble_notes.length} LLMs combined)</summary>
+           ${m.ensemble_notes
+             .map(
+               (n) =>
+                 `<div style="margin-top:6px;padding:8px;background:var(--bg-canvas);border-radius:6px;">
+                    <strong>${escHtml(n.provider.toUpperCase())}</strong> (${escHtml(n.model)}): ${escHtml(n.excerpt)}
+                  </div>`
+             )
+             .join("")}
+         </details>`
+      : "";
+
+  return `
+    <div class="msg-row assistant">
+      <div class="msg-meta">
+        <span class="provider-badge ${badgeCls}">${escHtml(m.provider || "local")}</span>
+        <span>${escHtml(m.model || "")}</span>
+        ${m.routing_reason ? `<span>&middot; ${escHtml(m.routing_reason)}</span>` : ""}
+      </div>
+      <div class="msg-bubble">
+        <div class="msg-body">${renderMarkdown(m.content)}</div>
+        ${assets ? `<div class="inline-assets">${assets}</div>` : ""}
+        ${toolsHtml ? `<div class="inline-tools-summary">${toolsHtml}</div>` : ""}
+        ${ensembleHtml}
+      </div>
+    </div>`;
+}
+
+/* ---------- Live SSE Streaming & Tool Inspector ---------- */
+
+function clearTraceFeed() {
+  $("#trace-feed").innerHTML = "";
+}
+
+function appendTraceCard(id, title, pillText, pillCls, detail) {
+  const feed = $("#trace-feed");
+  const empty = feed.querySelector(".trace-empty");
+  if (empty) empty.remove();
+
+  let card = id ? feed.querySelector(`[data-trace-id="${id}"]`) : null;
+  if (!card) {
+    card = document.createElement("div");
+    card.className = "trace-entry";
+    if (id) card.dataset.traceId = id;
+    feed.appendChild(card);
+  }
+  card.innerHTML = `
+    <div class="trace-head">
+      <span class="trace-name">${escHtml(title)}</span>
+      <span class="trace-pill ${pillCls}">${escHtml(pillText)}</span>
+    </div>
+    ${detail ? `<div class="trace-detail">${escHtml(detail)}</div>` : ""}`;
+  feed.scrollTop = feed.scrollHeight;
+}
+
+async function sendPrompt(promptText) {
+  const text = promptText.trim();
+  if (!text || state.streaming) return;
+  if (!state.activeSessionId) {
+    const created = await api("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skill_id: state.activeSkillId, mode: state.mode }),
+    });
+    state.activeSessionId = created.session.id;
+  }
+
+  // Switch to chat view if triggered from quick action
+  switchView("chat");
+  state.streaming = true;
+  $("#btn-send").disabled = true;
+  $("#inspector-status").textContent = "Running agent loop...";
+  $("#composer-status").textContent = "Streaming Tri-Core router & tool executions...";
+
+  const stream = $("#chat-stream");
+  const welcome = stream.querySelector(".empty-welcome");
+  if (welcome) welcome.remove();
+
+  stream.insertAdjacentHTML("beforeend", buildMessageHtml({ role: "user", content: text }));
+
+  // Placeholder streaming assistant card
+  const pendingId = `pending-${Date.now()}`;
+  stream.insertAdjacentHTML(
+    "beforeend",
+    `<div class="msg-row assistant" id="${pendingId}">
+       <div class="msg-meta"><span class="provider-badge">Routing...</span><span>Executing tools</span></div>
+       <div class="msg-bubble"><div class="msg-body"><p>Thinking &amp; coordinating tools...</p></div></div>
+     </div>`
+  );
+  stream.scrollTop = stream.scrollHeight;
+
+  clearTraceFeed();
+
+  try {
+    const res = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: state.activeSessionId,
+        message: text,
+        skill_id: state.activeSkillId,
+        mode: state.mode,
+      }),
+    });
+
+    if (!res.ok || !res.body) {
+      throw new Error(`Stream request failed (HTTP ${res.status})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+
+      for (const chunk of chunks) {
+        const line = chunk.trim();
+        if (!line.startsWith("data:")) continue;
+        const payload = JSON.parse(line.slice(5).trim());
+        handleStreamEvent(payload, pendingId);
+      }
+    }
+  } catch (err) {
+    const el = document.getElementById(pendingId);
+    if (el) {
+      el.outerHTML = buildMessageHtml({
+        role: "assistant",
+        provider: "system",
+        model: "error",
+        content: `**Request failed:** ${err.message}`,
+      });
+    }
+    appendTraceCard(null, "stream_error", "ERR", "err", err.message);
+  } finally {
+    state.streaming = false;
+    $("#btn-send").disabled = false;
+    $("#inspector-status").textContent = "Idle — ready";
+    $("#composer-status").textContent =
+      "Enter to send · Shift+Enter for new line · Supports Gemini + OpenAI + Anthropic + Local FFmpeg/Dev Tools";
+    await Promise.all([refreshSessionsMetadata(), loadTasks(), loadWorkflows(), loadMemory(), loadFiles()]);
+  }
+}
+
+function handleStreamEvent(ev, pendingId) {
+  if (ev.type === "routing") {
+    appendTraceCard(
+      `route-${ev.step}`,
+      `Router -> ${ev.provider}`,
+      `${ev.latency_ms}ms`,
+      "",
+      `${ev.model}\n${ev.reason || ""}`
+    );
+    const pending = document.getElementById(pendingId);
+    if (pending) {
+      pending.querySelector(".msg-meta").innerHTML =
+        `<span class="provider-badge">${escHtml(ev.provider)}</span><span>${escHtml(ev.model)}</span>`;
+    }
+  } else if (ev.type === "tool_start") {
+    $("#inspector-status").textContent = `Running ${ev.tool}...`;
+    appendTraceCard(
+      ev.tool_call_id,
+      ev.tool,
+      "RUNNING",
+      "running",
+      JSON.stringify(ev.arguments || {}, null, 2)
+    );
+  } else if (ev.type === "tool_result") {
+    const ok = ev.ok !== false;
+    const summary = ev.result?.summary || ev.result?.error || JSON.stringify(ev.result, null, 2);
+    appendTraceCard(
+      ev.tool_call_id,
+      ev.tool,
+      `${ok ? "OK" : "ERR"} ${ev.duration_ms}ms`,
+      ok ? "ok" : "err",
+      summary
+    );
+  } else if (ev.type === "assistant_message") {
+    const pending = document.getElementById(pendingId);
+    if (pending) {
+      pending.outerHTML = buildMessageHtml(ev.message);
+      const stream = $("#chat-stream");
+      stream.scrollTop = stream.scrollHeight;
+    }
+  } else if (ev.type === "error") {
+    appendTraceCard(null, "agent_error", "ERR", "err", ev.error);
+  }
+}
+
+async function refreshSessionsMetadata() {
+  const data = await api("/api/sessions");
+  state.sessions = data.sessions || [];
+  renderSessionsList();
+}
+
+/* ---------- Workflows, Tasks & Memory Views ---------- */
+
+async function loadWorkflows() {
+  const data = await api("/api/workflows");
+  const wfs = data.workflows || [];
+  const el = $("#workflows-list");
+  if (!wfs.length) {
+    el.innerHTML = `<div class="muted">No workflows saved yet. Ask the agent to save a multi-step pipeline!</div>`;
+    return;
+  }
+  el.innerHTML = wfs
+    .map(
+      (wf) => `
+      <div class="list-card">
+        <div class="list-card-main">
+          <div class="list-card-title">${escHtml(wf.name)}</div>
+          <div class="list-card-sub">${escHtml(wf.description || "")} &middot; <code>${wf.steps.length} steps</code></div>
+        </div>
+        <button class="btn-primary" data-run-wf="${escHtml(wf.id)}">Run</button>
+      </div>`
+    )
+    .join("");
+}
+
+async function loadTasks() {
+  const data = await api("/api/tasks");
+  const tasks = data.tasks || [];
+  const el = $("#tasks-list");
+  if (!tasks.length) {
+    el.innerHTML = `<div class="muted">Your creator &amp; dev task board is clear.</div>`;
+    return;
+  }
+  el.innerHTML = tasks
+    .map(
+      (t) => `
+      <div class="list-card">
+        <div class="list-card-main">
+          <div class="list-card-title ${t.status === "done" ? "done" : ""}">${escHtml(t.title)}</div>
+          <div class="list-card-sub">${escHtml(t.category)} &middot; priority: ${escHtml(t.priority)} &middot; ${escHtml(t.status)}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn-secondary" data-toggle-task="${escHtml(t.id)}" data-status="${escHtml(t.status)}">
+            ${t.status === "done" ? "Reopen" : "Done"}
+          </button>
+          <button class="btn-ghost-sm" data-del-task="${escHtml(t.id)}">&times;</button>
+        </div>
+      </div>`
+    )
+    .join("");
+}
+
+async function loadMemory() {
+  const data = await api("/api/memory");
+  const items = data.memories || [];
+  const el = $("#memory-list");
+  if (!items.length) {
+    el.innerHTML = `<div class="muted">No saved memory items yet. Save brand or coding preferences above.</div>`;
+    return;
+  }
+  el.innerHTML = items
+    .map(
+      (m) => `
+      <div class="list-card">
+        <div class="list-card-main">
+          <div class="list-card-title"><code>${escHtml(m.key)}</code></div>
+          <div class="list-card-sub">${escHtml(m.value)}</div>
+        </div>
+        <button class="btn-ghost-sm" data-del-mem="${escHtml(m.key)}">&times;</button>
+      </div>`
+    )
+    .join("");
+}
+
+async function loadFiles() {
+  const data = await api("/api/files");
+  const files = data.files || [];
+  const el = $("#media-gallery");
+  if (!files.length) {
+    el.innerHTML = `<div class="muted">Workspace is empty. Upload an asset or generate a demo clip from Studio Chat.</div>`;
+    return;
+  }
+  el.innerHTML = files
+    .map((f) => {
+      const bustUrl = `${f.url}&t=${Date.now()}`;
+      let body = `<div class="code-file-preview">${escHtml(f.path)}<br>(${Math.round(f.size_bytes / 1024)} KB)</div>`;
+      if (f.kind === "video") body = `<video controls preload="metadata" src="${escHtml(bustUrl)}"></video>`;
+      else if (f.kind === "audio") body = `<audio controls src="${escHtml(bustUrl)}"></audio>`;
+      else if (f.kind === "image") body = `<img src="${escHtml(bustUrl)}" alt="${escHtml(f.path)}" />`;
+      return `
+        <div class="asset-preview-card">
+          ${body}
+          <div class="asset-preview-caption">
+            <span>${escHtml(f.path)}</span>
+            <a href="${escHtml(f.url)}" target="_blank" rel="noopener">Open</a>
+          </div>
+        </div>`;
+    })
+    .join("");
+}
+
+/* ---------- Navigation & Events ---------- */
+
+function switchView(viewName) {
+  $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
+  $$(".view-panel").forEach((p) => p.classList.toggle("active", p.id === `view-${viewName}`));
+  const titles = {
+    chat: "Studio Chat",
+    workflows: "Workflows & Tasks",
+    media: "Media & Files",
+  };
+  $("#topbar-title").textContent = titles[viewName] || "Studio Chat";
+  if (viewName === "media") loadFiles();
+  if (viewName === "workflows") {
+    loadWorkflows();
+    loadTasks();
+    loadMemory();
+  }
+}
+
+async function handleUploadFile(file, insertIntoChat = false) {
+  if (!file) return;
+  const form = new FormData();
+  form.append("file", file);
+  const ext = file.name.split(".").pop().toLowerCase();
+  const folder = ["py", "js", "ts", "json", "md", "txt", "html", "css"].includes(ext) ? "projects" : "media";
+  const res = await api(`/api/files/upload?folder=${folder}`, { method: "POST", body: form });
+  await loadFiles();
+  if (insertIntoChat) {
+    const input = $("#chat-input");
+    input.value = `${input.value ? input.value + " " : ""}Use uploaded file ${res.path}`;
+    input.focus();
+  }
+}
+
+function bindEvents() {
+  $$(".nav-btn").forEach((btn) =>
+    btn.addEventListener("click", () => switchView(btn.dataset.view))
+  );
+
+  $("#skill-select").addEventListener("change", (e) => {
+    state.activeSkillId = e.target.value;
+    updateSkillTagline();
+    if (!$("#chat-stream .msg-row")) {
+      renderMessages([]);
+    }
+  });
+
+  $("#mode-select").addEventListener("change", (e) => {
+    state.mode = e.target.value;
+  });
+
+  $("#btn-toggle-inspector").addEventListener("click", () => {
+    $(".app-shell").classList.toggle("inspector-collapsed");
+  });
+
+  $("#btn-clear-trace").addEventListener("click", () => {
+    $("#trace-feed").innerHTML = `<div class="trace-empty">Trace cleared.</div>`;
+  });
+
+  $("#btn-new-session").addEventListener("click", async () => {
+    const res = await api("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skill_id: state.activeSkillId, mode: state.mode }),
+    });
+    state.activeSessionId = res.session.id;
+    await loadSessions();
+    switchView("chat");
+  });
+
+  $("#session-list").addEventListener("click", async (e) => {
+    const delBtn = e.target.closest("[data-del]");
+    if (delBtn) {
+      e.stopPropagation();
+      const id = delBtn.dataset.del;
+      await api(`/api/sessions/${id}`, { method: "DELETE" });
+      if (state.activeSessionId === id) state.activeSessionId = null;
+      await loadSessions();
+      return;
+    }
+    const item = e.target.closest(".session-item");
+    if (item) {
+      await selectSession(item.dataset.id);
+      switchView("chat");
+    }
+  });
+
+  $("#chat-stream").addEventListener("click", (e) => {
+    const card = e.target.closest("[data-starter]");
+    if (card) sendPrompt(card.dataset.starter);
+  });
+
+  $$(".quick-btn").forEach((btn) =>
+    btn.addEventListener("click", () => sendPrompt(btn.dataset.prompt))
+  );
+
+  const chatInput = $("#chat-input");
+  chatInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("#chat-form").requestSubmit();
+    }
+  });
+
+  $("#chat-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = chatInput.value;
+    chatInput.value = "";
+    sendPrompt(val);
+  });
+
+  $("#chat-file-upload").addEventListener("change", (e) => {
+    handleUploadFile(e.target.files[0], true);
+    e.target.value = "";
+  });
+
+  $("#media-tab-upload").addEventListener("change", (e) => {
+    handleUploadFile(e.target.files[0], false);
+    e.target.value = "";
+  });
+
+  $("#btn-refresh-files").addEventListener("click", loadFiles);
+  $("#btn-refresh-workflows").addEventListener("click", loadWorkflows);
+
+  // Workflows run
+  $("#workflows-list").addEventListener("click", async (e) => {
+    const runBtn = e.target.closest("[data-run-wf]");
+    if (!runBtn) return;
+    const wfId = runBtn.dataset.runWf;
+    const out = $("#workflow-run-output");
+    out.classList.remove("hidden");
+    out.textContent = "Running automated workflow pipeline...";
+    runBtn.disabled = true;
+    try {
+      const res = await api(`/api/workflows/${wfId}/run`, { method: "POST" });
+      out.textContent = `${res.summary}\nDuration: ${res.duration_ms}ms`;
+      await loadFiles();
+    } catch (err) {
+      out.textContent = `Workflow error: ${err.message}`;
+    } finally {
+      runBtn.disabled = false;
+    }
+  });
+
+  // Tasks create/toggle/delete
+  $("#task-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("#task-title-input").value.trim();
+    if (!title) return;
+    await api("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        category: $("#task-cat-input").value,
+        priority: $("#task-prio-input").value,
+      }),
+    });
+    $("#task-title-input").value = "";
+    await loadTasks();
+  });
+
+  $("#tasks-list").addEventListener("click", async (e) => {
+    const tog = e.target.closest("[data-toggle-task]");
+    if (tog) {
+      const nextStatus = tog.dataset.status === "done" ? "todo" : "done";
+      await api(`/api/tasks/${tog.dataset.toggleTask}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      await loadTasks();
+      return;
+    }
+    const del = e.target.closest("[data-del-task]");
+    if (del) {
+      await api(`/api/tasks/${del.dataset.delTask}`, { method: "DELETE" });
+      await loadTasks();
+    }
+  });
+
+  // Memory create/delete
+  $("#memory-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const key = $("#mem-key-input").value.trim();
+    const value = $("#mem-val-input").value.trim();
+    if (!key || !value) return;
+    await api("/api/memory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, value, category: "preferences" }),
+    });
+    $("#mem-key-input").value = "";
+    $("#mem-val-input").value = "";
+    await loadMemory();
+  });
+
+  $("#memory-list").addEventListener("click", async (e) => {
+    const del = e.target.closest("[data-del-mem]");
+    if (del) {
+      await api(`/api/memory/${encodeURIComponent(del.dataset.delMem)}`, { method: "DELETE" });
+      await loadMemory();
+    }
+  });
+
+  // Settings modal
+  const openModal = () => $("#settings-modal").classList.remove("hidden");
+  const closeModal = () => $("#settings-modal").classList.add("hidden");
+
+  $("#btn-open-settings").addEventListener("click", openModal);
+  $("#btn-open-settings-footer").addEventListener("click", openModal);
+  $("#btn-close-settings").addEventListener("click", closeModal);
+  $("#btn-cancel-settings").addEventListener("click", closeModal);
+
+  $("#settings-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = {
+      gemini_model: $("#model-gemini").value.trim() || undefined,
+      openai_model: $("#model-openai").value.trim() || undefined,
+      anthropic_model: $("#model-anthropic").value.trim() || undefined,
+    };
+    const ka = $("#key-anthropic").value.trim();
+    const kg = $("#key-gemini").value.trim();
+    const ko = $("#key-openai").value.trim();
+    const ke = $("#key-elevenlabs").value.trim();
+    if (ka) body.anthropic_api_key = ka;
+    if (kg) body.gemini_api_key = kg;
+    if (ko) body.openai_api_key = ko;
+    if (ke) body.elevenlabs_api_key = ke;
+
+    const res = await api("/api/config/keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    state.providers = res.providers;
+    renderProviders();
+    $("#key-anthropic").value = "";
+    $("#key-gemini").value = "";
+    $("#key-openai").value = "";
+    $("#key-elevenlabs").value = "";
+    $("#settings-feedback").textContent = "Saved! Connected models are active immediately.";
+    setTimeout(closeModal, 600);
+  });
+}
+
+document.addEventListener("DOMContentLoaded", init);

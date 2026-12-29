@@ -1,0 +1,60 @@
+"""API endpoint and SSE streaming integration tests for ForgePilot FastAPI app."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    cfg = Settings(workspace_dir=tmp_path / "ws", db_path=tmp_path / "data" / "api.db")
+    app = create_app(cfg)
+    return TestClient(app)
+
+
+def test_health_config_and_static_ui(tmp_path: Path):
+    client = _make_client(tmp_path)
+
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "AGENT #" in r.text
+
+    h = client.get("/api/health").json()
+    assert h["status"] == "ok"
+    assert h["ffmpeg_available"] is True
+    assert h["tool_count"] >= 20
+
+    cfg = client.get("/api/config").json()
+    assert len(cfg["skills"]) >= 5
+
+
+def test_session_chat_stream_and_tasks_api(tmp_path: Path):
+    client = _make_client(tmp_path)
+
+    sess = client.post("/api/sessions", json={"title": "API Test"}).json()["session"]
+    sid = sess["id"]
+
+    # SSE stream endpoint
+    with client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"session_id": sid, "message": "List workspace files", "mode": "local"},
+    ) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+        assert '"type": "routing"' in body
+        assert '"type": "tool_result"' in body
+        assert '"type": "done"' in body
+
+    # Tasks CRUD
+    t = client.post("/api/tasks", json={"title": "Edit video intro", "category": "editing", "priority": "high"}).json()["task"]
+    assert t["status"] == "todo"
+    patched = client.patch(f"/api/tasks/{t['id']}", json={"status": "done"}).json()["task"]
+    assert patched["status"] == "done"
+
+    # Path traversal blocked on file serving endpoint
+    bad = client.get("/api/files/raw", params={"path": "../../etc/passwd"})
+    assert bad.status_code == 403

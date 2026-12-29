@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+data/
+workspace/media/*.mp4
+workspace/media/*.mp3
+workspace/media/*.png
+workspace/media/*.srt
+.DS_Store
