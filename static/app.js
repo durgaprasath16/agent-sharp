@@ -449,7 +449,7 @@ function buildAssetPreviewCard(asset) {
       ${preview}
       <div class="asset-preview-caption">
         <span>${escHtml(asset.path)}</span>
-        <a href="${escHtml(asset.url)}" target="_blank" rel="noopener">Open</a>
+        <a href="${escHtml(asset.url)}" target="_blank" rel="noopener noreferrer">Open</a>
       </div>
     </div>`;
 }
@@ -786,7 +786,7 @@ async function loadFiles() {
           ${body}
           <div class="asset-preview-caption">
             <span>${escHtml(f.path)}</span>
-            <a href="${escHtml(f.url)}" target="_blank" rel="noopener">Open</a>
+            <a href="${escHtml(f.url)}" target="_blank" rel="noopener noreferrer">Open</a>
           </div>
         </div>`;
     })

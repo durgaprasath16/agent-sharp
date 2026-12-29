@@ -129,7 +129,7 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         }
 
     def write_file(path: str, content: str, append: bool = False) -> Dict[str, Any]:
-        target = settings.resolve_workspace_path(path)
+        target = settings.resolve_write_path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if append else "w"
         with target.open(mode, encoding="utf-8") as fh:
@@ -216,18 +216,129 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"Command timed out after {timeout}s."}
 
+    SAFE_GIT_CONFIG_EXACT_KEYS = {
+        "core.repositoryformatversion",
+        "core.filemode",
+        "core.bare",
+        "core.logallrefupdates",
+        "core.ignorecase",
+        "core.precomposeunicode",
+        "core.autocrlf",
+        "core.symlinks",
+        "init.defaultbranch",
+        "user.name",
+        "user.email",
+        "pull.rebase",
+        "push.default",
+        "push.autosetupremote",
+    }
+
+    def _is_safe_git_config_entry(key: str, value: str) -> bool:
+        lk = key.strip().lower()
+        if lk in SAFE_GIT_CONFIG_EXACT_KEYS:
+            return True
+        if re.fullmatch(r"branch\.[^.]+\.(remote|merge)", lk):
+            return True
+        if re.fullmatch(r"remote\.[^.]+\.fetch", lk):
+            return True
+        if re.fullmatch(r"remote\.[^.]+\.url", lk):
+            return not value.strip().lower().startswith("ext::")
+        return False
+
     async def git_status_diff(include_diff: bool = False) -> Dict[str, Any]:
+        ws = settings.workspace_dir.resolve()
+        git_dir = ws / ".git"
+        if not os.path.lexists(git_dir):
+            return {
+                "ok": True,
+                "is_git_repo": False,
+                "summary": "Workspace is not initialized as a Git repository yet.",
+            }
+        if git_dir.is_symlink() or not git_dir.is_dir():
+            return {
+                "ok": False,
+                "error": "Refused to run git: workspace .git must be a regular directory (not a symlink or gitfile).",
+            }
+
+        git_config = git_dir / "config"
+        if os.path.lexists(git_config) and (git_config.is_symlink() or not git_config.is_file()):
+            return {
+                "ok": False,
+                "error": "Refused to run git: workspace .git/config must be a regular file.",
+            }
+
         safe_env = build_sanitized_subprocess_env()
+        safe_env.update(
+            {
+                "GIT_DIR": str(git_dir),
+                "GIT_WORK_TREE": str(ws),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_ATTR_NOSYSTEM": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_PAGER": "cat",
+                "GIT_EXTERNAL_DIFF": "",
+            }
+        )
+
+        hardened_git_prefix = [
+            "git",
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "protocol.ext.allow=never",
+        ]
 
         def _run_git(args: List[str]) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                ["git", *args],
-                cwd=str(settings.workspace_dir),
+                [*hardened_git_prefix, *args],
+                cwd=str(ws),
                 env=safe_env,
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
+
+        # Audit .git/config with --no-includes before running status/diff so filter.*, diff.*,
+        # core.fsmonitor, include.*, hooksPath, pager.*, or other command-executing keys cannot run.
+        if git_config.exists():
+            cfg_proc = await asyncio.to_thread(
+                _run_git, ["config", "--no-includes", "--file", str(git_config), "--list", "--null"]
+            )
+            if cfg_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "error": "Refused to run git: could not safely parse workspace .git/config.",
+                }
+            unsafe_keys: List[str] = []
+            for entry in cfg_proc.stdout.split("\0"):
+                if not entry:
+                    continue
+                if "\n" in entry:
+                    key, val = entry.split("\n", 1)
+                else:
+                    key, val = entry, ""
+                if not _is_safe_git_config_entry(key, val):
+                    unsafe_keys.append(key)
+            if unsafe_keys:
+                return {
+                    "ok": False,
+                    "error": (
+                        "Refused to run git: disallowed config key(s) in workspace .git/config: "
+                        + ", ".join(sorted(set(unsafe_keys)))
+                    ),
+                }
 
         check = await asyncio.to_thread(_run_git, ["rev-parse", "--is-inside-work-tree"])
         if check.returncode != 0:
@@ -240,7 +351,9 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         status = await asyncio.to_thread(_run_git, ["status", "--short", "--branch"])
         diff_text = ""
         if include_diff:
-            diff_proc = await asyncio.to_thread(_run_git, ["diff", "--stat"])
+            diff_proc = await asyncio.to_thread(
+                _run_git, ["diff", "--no-ext-diff", "--no-textconv", "--stat"]
+            )
             diff_text = (diff_proc.stdout or "")[:6000]
 
         return {

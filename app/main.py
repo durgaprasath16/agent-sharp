@@ -231,7 +231,7 @@ def create_app(
             authed = bool(provided) and hmac.compare_digest(provided, expected_token)
 
             # Allow HttpOnly SameSite=Strict media cookie solely for read-only media previews
-            if not authed and request.method == "GET" and path == "/api/files/raw":
+            if not authed and request.method in ("GET", "HEAD") and path == "/api/files/raw":
                 cookie_val = request.cookies.get(MEDIA_SESSION_COOKIE, "")
                 expected_cookie = _media_cookie_value(expected_token)
                 authed = bool(cookie_val) and hmac.compare_digest(cookie_val, expected_cookie)
@@ -476,15 +476,67 @@ def create_app(
             f["url"] = f"/api/files/raw?path={p}"
         return {"files": files}
 
+    SAFE_INLINE_MEDIA_TYPES: Dict[str, str] = {
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+    }
+    SAFE_PLAIN_TEXT_EXTENSIONS = {
+        ".txt",
+        ".md",
+        ".srt",
+        ".json",
+        ".py",
+        ".css",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".csv",
+        ".log",
+    }
+    RAW_FILE_SECURITY_HEADERS = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": (
+            "sandbox; default-src 'none'; script-src 'none'; object-src 'none'; "
+            "base-uri 'none'; frame-ancestors 'none'"
+        ),
+        "Referrer-Policy": "no-referrer",
+    }
+
     @app.post("/api/files/upload")
     async def upload_file(
         request: Request,
         file: UploadFile = File(...),
         folder: str = Query(default="media"),
     ) -> Dict[str, Any]:
+        raw_filename = file.filename or "upload.bin"
+        if any(part.lower() == ".git" for part in Path(folder).parts) or any(
+            part.lower() == ".git" for part in Path(raw_filename.replace("\\", "/")).parts
+        ):
+            await file.close()
+            raise HTTPException(status_code=403, detail="Access denied: writing to .git paths is forbidden.")
+
         safe_folder = "media" if folder not in ("media", "scripts", "projects") else folder
-        clean_name = Path(file.filename or "upload.bin").name
-        dest = cfg.resolve_workspace_path(f"{safe_folder}/{clean_name}")
+        clean_name = Path(raw_filename.replace("\\", "/")).name
+        if clean_name in ("", ".", ".."):
+            await file.close()
+            raise HTTPException(status_code=400, detail="Invalid upload filename.")
+
+        try:
+            dest = cfg.resolve_write_path(f"{safe_folder}/{clean_name}")
+        except ValueError as exc:
+            await file.close()
+            raise HTTPException(status_code=403, detail=str(exc))
+
         dest.parent.mkdir(parents=True, exist_ok=True)
 
         max_bytes = cfg.max_upload_bytes
@@ -535,7 +587,29 @@ def create_app(
             raise HTTPException(status_code=403, detail=str(exc))
         if not target.exists() or not target.is_file():
             raise HTTPException(status_code=404, detail="File not found")
-        return FileResponse(str(target))
+
+        ext = target.suffix.lower()
+        if ext in SAFE_INLINE_MEDIA_TYPES:
+            return FileResponse(
+                str(target),
+                media_type=SAFE_INLINE_MEDIA_TYPES[ext],
+                headers=RAW_FILE_SECURITY_HEADERS,
+            )
+        if ext in SAFE_PLAIN_TEXT_EXTENSIONS:
+            return FileResponse(
+                str(target),
+                media_type="text/plain; charset=utf-8",
+                headers=RAW_FILE_SECURITY_HEADERS,
+            )
+        # Force attachment + octet-stream for HTML, SVG, XML, JS, and unknown types so
+        # uploaded or AI-written files can never execute scripts in the app origin.
+        return FileResponse(
+            str(target),
+            media_type="application/octet-stream",
+            filename=target.name,
+            content_disposition_type="attachment",
+            headers=RAW_FILE_SECURITY_HEADERS,
+        )
 
     # ---------- Static Frontend ----------
 

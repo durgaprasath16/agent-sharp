@@ -63,13 +63,13 @@ class Settings:
     )
     max_upload_bytes: int = 100 * 1024 * 1024
     gemini_model: str = field(
-        default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-helium")
     )
     openai_model: str = field(
-        default_factory=lambda: os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+        default_factory=lambda: os.environ.get("OPENAI_MODEL", "gpt-6.2-sol")
     )
     anthropic_model: str = field(
-        default_factory=lambda: os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
+        default_factory=lambda: os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-6")
     )
     elevenlabs_voice_id: str = field(
         default_factory=lambda: os.environ.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
@@ -157,6 +157,42 @@ class Settings:
             raise ValueError(
                 f"Access denied: path '{relative_or_abs}' escapes workspace boundary '{ws}'."
             )
+        return target
+
+    def resolve_write_path(self, relative_or_abs: str) -> Path:
+        """Resolve a writable path inside workspace_dir, blocking any .git path (any case or via symlinks)."""
+        raw = Path(relative_or_abs)
+        if any(part.lower() == ".git" for part in raw.parts):
+            raise ValueError("Access denied: writing to .git paths is forbidden.")
+
+        ws = self.workspace_dir.resolve()
+        candidate = raw if raw.is_absolute() else (self.workspace_dir / raw)
+        target = candidate.resolve(strict=False)
+        if target != ws and ws not in target.parents:
+            raise ValueError(
+                f"Access denied: path '{relative_or_abs}' escapes workspace boundary '{ws}'."
+            )
+
+        rel_parts = target.relative_to(ws).parts
+        if any(part.lower() == ".git" for part in rel_parts):
+            raise ValueError("Access denied: writing to .git paths is forbidden.")
+
+        # Walk un-resolved components to block any intermediate or leaf symlink targeting .git or escaping workspace
+        cur = Path(raw.anchor) if raw.is_absolute() else ws
+        walk_parts = raw.parts[1:] if raw.is_absolute() else raw.parts
+        for part in walk_parts:
+            if part in ("", "."):
+                continue
+            cur = cur / part
+            if cur.is_symlink():
+                link_target = cur.resolve(strict=False)
+                if any(p.lower() == ".git" for p in link_target.parts):
+                    raise ValueError(
+                        "Access denied: writing through a symlink into a .git path is forbidden."
+                    )
+                if link_target != ws and ws not in link_target.parents:
+                    raise ValueError("Access denied: symlink escapes workspace boundary.")
+
         return target
 
 

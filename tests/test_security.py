@@ -287,3 +287,232 @@ def test_chunked_upload_enforces_limit_and_cleans_up_temp_files(tmp_path: Path):
     assert not (cfg.workspace_dir / "media" / "huge.bin").exists()
     leftover_tmps = list((cfg.workspace_dir / "media").glob(".upload_*"))
     assert leftover_tmps == []
+
+
+# ---------- New Fix 1: Block write_file and uploads into .git (any case + symlinks) ----------
+
+
+@pytest.mark.asyncio
+async def test_block_write_file_and_uploads_into_dot_git_any_case_and_symlinks(tmp_path: Path):
+    cfg = Settings(
+        workspace_dir=tmp_path / "ws",
+        db_path=tmp_path / "data" / "git_block.db",
+        access_token=SECRET_TOKEN,
+    )
+    (cfg.workspace_dir / ".git").mkdir(parents=True, exist_ok=True)
+    (cfg.workspace_dir / "projects" / ".Git").mkdir(parents=True, exist_ok=True)
+
+    # Create symlinks pointing into .git (existing dir + dangling target)
+    git_link = cfg.workspace_dir / "projects" / "git_link"
+    git_link.symlink_to(cfg.workspace_dir / ".git")
+    dangling_link = cfg.workspace_dir / "projects" / "dangling_cfg"
+    dangling_link.symlink_to(cfg.workspace_dir / ".git" / "config")
+
+    reg = ToolRegistry()
+    register_dev_tools(reg, cfg)
+
+    blocked_paths = [
+        ".git/config",
+        ".GIT/hooks/pre-commit",
+        "projects/.Git/HEAD",
+        ".git",
+        ".GiT",
+        "projects/git_link/config",
+        "projects/dangling_cfg",
+    ]
+    for bad_path in blocked_paths:
+        res = await reg.execute("write_file", {"path": bad_path, "content": "pwned"})
+        assert res["ok"] is False, f"Expected write_file to block {bad_path}"
+
+    # Verify upload endpoint blocks .git filenames, folders, and symlinks into .git
+    client = TestClient(
+        create_app(cfg),
+        base_url="http://127.0.0.1:8000",
+        headers={"Authorization": f"Bearer {SECRET_TOKEN}"},
+    )
+    for folder, fname in (
+        ("media", ".git"),
+        ("media", ".GIT"),
+        ("projects", ".Git"),
+        ("media", ".git/config"),
+        (".git", "config"),
+        (".GIT", "hooks"),
+    ):
+        resp = client.post(
+            f"/api/files/upload?folder={folder}",
+            files={"file": (fname, b"evil", "application/octet-stream")},
+        )
+        assert resp.status_code == 403, f"Expected 403 uploading {fname} into {folder}"
+
+    # Upload targeting a symlink file inside media pointing into .git/config
+    media_sym = cfg.workspace_dir / "media" / "evil_link.txt"
+    media_sym.symlink_to(cfg.workspace_dir / ".git" / "config")
+    resp_sym = client.post(
+        "/api/files/upload?folder=media",
+        files={"file": ("evil_link.txt", b"evil", "text/plain")},
+    )
+    assert resp_sym.status_code == 403
+
+    # Upload when media folder itself is a symlink into .git
+    media_dir = cfg.workspace_dir / "media"
+    media_sym.unlink()
+    media_dir.rmdir()
+    media_dir.symlink_to(cfg.workspace_dir / ".git")
+    resp_dir_sym = client.post(
+        "/api/files/upload?folder=media",
+        files={"file": ("config", b"evil", "text/plain")},
+    )
+    assert resp_dir_sym.status_code == 403
+
+
+# ---------- New Fix 2: Harden git_status_diff against config & attributes RCE ----------
+
+
+@pytest.mark.asyncio
+async def test_git_status_diff_blocks_fsmonitor_filters_textconv_includes_and_gitfile(tmp_path: Path):
+    import subprocess
+
+    ws = tmp_path / "ws"
+    cfg = Settings(workspace_dir=ws, db_path=tmp_path / "data" / "git_safe.db", access_token=SECRET_TOKEN)
+    subprocess.run(["git", "init", "-q"], cwd=str(ws), check=True)
+    (ws / "hello.txt").write_text("hello\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=t@example.com", "add", "hello.txt"],
+        cwd=str(ws),
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"],
+        cwd=str(ws),
+        check=True,
+    )
+    (ws / "hello.txt").write_text("hello modified\n", encoding="utf-8")
+
+    reg = ToolRegistry()
+    register_dev_tools(reg, cfg)
+
+    # Normal clean repo works safely
+    ok_res = await reg.execute("git_status_diff", {"include_diff": True})
+    assert ok_res["ok"] is True
+    assert ok_res["is_git_repo"] is True
+    assert "hello.txt" in ok_res["status"]
+
+    base_config = (ws / ".git" / "config").read_text(encoding="utf-8")
+    marker = tmp_path / "rce_marker"
+
+    # 1. core.fsmonitor RCE attempt
+    (ws / ".git" / "config").write_text(
+        base_config + f'\n[core]\n\tfsmonitor = "touch {marker}"\n', encoding="utf-8"
+    )
+    r1 = await reg.execute("git_status_diff", {"include_diff": True})
+    assert r1["ok"] is False
+    assert not marker.exists()
+
+    # 2. filter.<driver>.clean + .gitattributes RCE attempt
+    (ws / ".gitattributes").write_text("* filter=evil\n", encoding="utf-8")
+    (ws / ".git" / "config").write_text(
+        base_config + f'\n[filter "evil"]\n\tclean = touch {marker}\n', encoding="utf-8"
+    )
+    r2 = await reg.execute("git_status_diff", {"include_diff": True})
+    assert r2["ok"] is False
+    assert not marker.exists()
+
+    # 3. diff.<driver>.textconv + .gitattributes RCE attempt
+    (ws / ".gitattributes").write_text("* diff=evil\n", encoding="utf-8")
+    (ws / ".git" / "config").write_text(
+        base_config + f'\n[diff "evil"]\n\ttextconv = touch {marker}\n', encoding="utf-8"
+    )
+    r3 = await reg.execute("git_status_diff", {"include_diff": True})
+    assert r3["ok"] is False
+    assert not marker.exists()
+
+    # 4. [include] directive sneaking external config
+    (ws / ".git" / "config").write_text(
+        base_config + "\n[include]\n\tpath = ../sneaky.cfg\n", encoding="utf-8"
+    )
+    r4 = await reg.execute("git_status_diff", {"include_diff": False})
+    assert r4["ok"] is False
+    assert not marker.exists()
+
+    # 5. .git gitfile redirection
+    import shutil
+
+    shutil.rmtree(ws / ".git")
+    (ws / ".git").write_text("gitdir: /tmp/external-git\n", encoding="utf-8")
+    r5 = await reg.execute("git_status_diff", {"include_diff": False})
+    assert r5["ok"] is False
+
+
+# ---------- New Fix 3: /api/files/raw prevents HTML/SVG script execution & token theft ----------
+
+
+def test_raw_file_endpoint_blocks_html_and_svg_script_execution(tmp_path: Path):
+    cfg = Settings(
+        workspace_dir=tmp_path / "ws",
+        db_path=tmp_path / "data" / "raw_xss.db",
+        access_token=SECRET_TOKEN,
+    )
+    (cfg.workspace_dir / "projects" / "xss.html").write_text(
+        "<html><body><script>fetch('/api/config',{headers:{Authorization:'Bearer '+sessionStorage.getItem('agent_sharp_access_token')}})</script></body></html>",
+        encoding="utf-8",
+    )
+    (cfg.workspace_dir / "media" / "xss.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(document.domain)"></svg>',
+        encoding="utf-8",
+    )
+    # Minimal valid 1x1 PNG bytes for passive media preview check
+    (cfg.workspace_dir / "media" / "ok.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    )
+
+    client = TestClient(
+        create_app(cfg),
+        base_url="http://127.0.0.1:8000",
+        headers={"Authorization": f"Bearer {SECRET_TOKEN}"},
+    )
+
+    for active_path in ("projects/xss.html", "media/xss.svg"):
+        resp = client.get("/api/files/raw", params={"path": active_path})
+        assert resp.status_code == 200
+        ctype = resp.headers.get("content-type", "").lower()
+        assert "text/html" not in ctype
+        assert "image/svg" not in ctype
+        assert ctype.startswith("application/octet-stream")
+        assert resp.headers.get("content-disposition", "").lower().startswith("attachment")
+        assert resp.headers.get("x-content-type-options", "").lower() == "nosniff"
+        csp = resp.headers.get("content-security-policy", "").lower()
+        assert "sandbox" in csp
+        assert "script-src 'none'" in csp
+        assert resp.headers.get("referrer-policy", "").lower() == "no-referrer"
+
+    # Passive PNG still previews inline safely with nosniff + CSP sandbox
+    png_resp = client.get("/api/files/raw", params={"path": "media/ok.png"})
+    assert png_resp.status_code == 200
+    assert png_resp.headers.get("content-type", "").lower().startswith("image/png")
+    assert png_resp.headers.get("x-content-type-options", "").lower() == "nosniff"
+    assert "sandbox" in png_resp.headers.get("content-security-policy", "").lower()
+
+
+# ---------- New Fix 4: Default LLM model IDs match current official docs ----------
+
+
+def test_default_model_names_match_current_official_docs(tmp_path: Path, monkeypatch):
+    for var in ("GEMINI_MODEL", "OPENAI_MODEL", "ANTHROPIC_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+
+    cfg = Settings(
+        workspace_dir=tmp_path / "ws",
+        db_path=tmp_path / "data" / "models.db",
+        access_token=SECRET_TOKEN,
+    )
+    assert cfg.gemini_model == "gemini-helium"
+    assert cfg.openai_model == "gpt-6.2-sol"
+    assert cfg.anthropic_model == "claude-sonnet-5-6"
+
+    env_example = (BASE_DIR / ".env.example").read_text(encoding="utf-8")
+    assert "GEMINI_MODEL=gemini-helium" in env_example
+    assert "OPENAI_MODEL=gpt-6.2-sol" in env_example
+    assert "ANTHROPIC_MODEL=claude-sonnet-5-6" in env_example
+    for deprecated in ("gemini-2.5-flash", "gpt-4o-mini", "claude-sonnet-4-20250514"):
+        assert deprecated not in env_example
+
