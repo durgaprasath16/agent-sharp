@@ -148,6 +148,10 @@
             <button type="button" class="toolbar-btn" id="btn-quick-memory" title="Inspect MEMORY.md and recent session recall">Memory</button>
             <button type="button" class="toolbar-btn" id="btn-quick-usage" title="Show token usage and estimated USD cost">Usage</button>
             <button type="button" class="toolbar-btn" id="btn-connect-mcp" title="Connect configured MCP servers">MCP Sync</button>
+            <label class="toolbar-btn" id="btn-upload-voice-sample" title="Upload any phone/PC voice recording (m4a, mp3, wav, mp4, ogg, opus, aac, 3gp, mov) for voice cloning">
+              <input type="file" id="voice-sample-file-input" accept="audio/*,video/mp4,video/quicktime,.m4a,.mp3,.wav,.mp4,.ogg,.opus,.aac,.flac,.3gp,.amr,.webm,.mov,.mkv" hidden />
+              Clone File
+            </label>
           </div>
           <div class="composer-row">
             <label class="upload-trigger" for="chat-file-upload" title="Upload video, audio, image, or code file into workspace">

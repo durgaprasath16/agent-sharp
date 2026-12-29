@@ -94,7 +94,30 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
             except Exception as exc:
                 elevenlabs_note = f"ElevenLabs unavailable ({type(exc).__name__})"
 
-        # 2. Automatic zero-error offline TTS fallback (espeak-ng -> FFmpeg MP3)
+        # 2. Natural Human Neural TTS fallback (edge-tts: Indian/Tamil Neural voice — zero robot sound!)
+        try:
+            import edge_tts  # type: ignore[import-untyped]
+
+            has_tamil = any("\u0b80" <= ch <= "\u0bff" for ch in clean_text)
+            neural_voice = "ta-IN-ValluvarNeural" if has_tamil else "en-IN-PrabhatNeural"
+            comm = edge_tts.Communicate(clean_text[:2500], voice=neural_voice, rate="+5%")
+            await asyncio.wait_for(comm.save(str(out)), timeout=15.0)
+            if out.exists() and out.stat().st_size > 500:
+                rel = _rel(out)
+                note = f" (after {elevenlabs_note})" if elevenlabs_note else ""
+                return {
+                    "ok": True,
+                    "engine": f"neural_tts:{neural_voice}",
+                    "output_path": rel,
+                    "output_url": f"/api/files/raw?path={rel}",
+                    "media_type": "audio",
+                    "size_kb": round(out.stat().st_size / 1024, 1),
+                    "summary": f"Generated natural human neural voiceover ({neural_voice}){note} ({round(out.stat().st_size / 1024, 1)} KB) at {rel}.",
+                }
+        except Exception:
+            pass
+
+        # 3. Automatic zero-error offline TTS fallback (espeak-ng -> FFmpeg MP3)
         espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
         if not espeak_bin:
             return {
