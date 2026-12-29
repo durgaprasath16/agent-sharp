@@ -19,15 +19,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent import ForgePilotAgent
+from app.checkpoints import CheckpointManager
 from app.config import BASE_DIR, Settings, settings as default_settings
 from app.llm.router import TriCoreRouter
+from app.llm.usage import format_usage_line
+from app.mcp_client import MCPManager
+from app.memory_store import LongTermMemoryEngine
+from app.safety import SafetyGate
 from app.skills import list_skills_dict
 from app.storage import Storage
-from app.tools.content_tools import register_content_tools
-from app.tools.dev_tools import register_dev_tools
-from app.tools.media_tools import register_media_tools
 from app.tools.registry import ToolRegistry
-from app.tools.workflow_tools import register_workflow_tools
 
 
 MEDIA_SESSION_COOKIE = "agent_media_session"
@@ -128,6 +129,13 @@ class ChatReq(BaseModel):
     message: str = Field(..., min_length=1, max_length=12000)
     skill_id: str = "tri_core_studio"
     mode: str = "auto"
+    dry_run: bool = False
+    plan_mode: bool = False
+    plan_approved: bool = False
+    auto_plan: bool = False
+    enforce_permissions: bool = False
+    approve_write: bool = False
+    approve_dangerous: bool = False
 
 
 class UpdateKeysReq(BaseModel):
@@ -135,6 +143,9 @@ class UpdateKeysReq(BaseModel):
     openai_api_key: Optional[str] = None
     anthropic_api_key: Optional[str] = None
     elevenlabs_api_key: Optional[str] = None
+    openai_compat_api_key: Optional[str] = None
+    openai_compat_base_url: Optional[str] = None
+    openai_compat_model: Optional[str] = None
     gemini_model: Optional[str] = None
     openai_model: Optional[str] = None
     anthropic_model: Optional[str] = None
@@ -160,6 +171,10 @@ class SaveMemoryReq(BaseModel):
     category: str = "general"
 
 
+class ForgetMemoryReq(BaseModel):
+    key: str = "all"
+
+
 class SaveWorkflowReq(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     description: str = ""
@@ -182,13 +197,30 @@ def create_app(
 
     storage = Storage(cfg.db_path)
     registry = ToolRegistry()
-    register_dev_tools(registry, cfg)
-    register_media_tools(registry, cfg)
-    register_content_tools(registry, cfg)
-    register_workflow_tools(registry, storage, cfg)
+    registry.discover_and_register(cfg, storage)
+
+    memory_engine = LongTermMemoryEngine(
+        storage=storage,
+        project_root=BASE_DIR,
+        workspace_dir=cfg.workspace_dir,
+    )
+    safety_gate = SafetyGate()
+    checkpoints = CheckpointManager(
+        workspace_dir=cfg.workspace_dir,
+        checkpoint_root=cfg.db_path.parent / "checkpoints",
+    )
+    mcp_manager = MCPManager(cfg.mcp_servers)
 
     router = TriCoreRouter()
-    agent = ForgePilotAgent(settings=cfg, storage=storage, registry=registry, router=router)
+    agent = ForgePilotAgent(
+        settings=cfg,
+        storage=storage,
+        registry=registry,
+        router=router,
+        memory_engine=memory_engine,
+        safety_gate=safety_gate,
+        checkpoints=checkpoints,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -196,9 +228,9 @@ def create_app(
         yield
 
     app = FastAPI(
-        title="AGENT # — Tri-Core Personal AI Agent",
-        version="1.0.0",
-        description="Personal AI agent combining Gemini, OpenAI, and Anthropic for software developers & content creators.",
+        title="AGENT # — Multi-Model AI Studio Agent",
+        version="2.0.0",
+        description="Personal AI agent combining Anthropic, OpenAI, Gemini, and OpenAI-compatible models with safety gates, checkpoints, long-term memory, and MCP tools.",
         lifespan=lifespan,
     )
 
@@ -251,6 +283,10 @@ def create_app(
     app.state.registry = registry
     app.state.router = router
     app.state.agent = agent
+    app.state.memory_engine = memory_engine
+    app.state.safety_gate = safety_gate
+    app.state.checkpoints = checkpoints
+    app.state.mcp_manager = mcp_manager
 
     # ---------- Auth Session Cookie for Browser Media Previews ----------
 
@@ -277,12 +313,17 @@ def create_app(
     def health() -> Dict[str, Any]:
         return {
             "status": "ok",
+            "version": "2.0.0",
             "ffmpeg_available": bool(shutil.which("ffmpeg")),
             "ffprobe_available": bool(shutil.which("ffprobe")),
+            "docker_available": bool(shutil.which("docker")),
+            "docker_sandbox": cfg.docker_sandbox,
             "workspace": str(cfg.workspace_dir),
             "shell_enabled": cfg.enable_shell,
             "providers": cfg.provider_availability(),
             "tool_count": len(registry.list_tools_metadata()),
+            "discovered_tool_modules": registry.discovered_modules,
+            "mcp": mcp_manager.status(),
         }
 
     @app.get("/api/config")
@@ -291,8 +332,12 @@ def create_app(
             "providers": cfg.provider_availability(),
             "workspace": str(cfg.workspace_dir),
             "shell_enabled": cfg.enable_shell,
+            "docker_sandbox": cfg.docker_sandbox,
+            "model_tiers": cfg.model_tiers,
+            "routing_fallback_order": cfg.routing_fallback_order,
             "skills": list_skills_dict(),
             "tools": registry.list_tools_metadata(),
+            "mcp": mcp_manager.status(),
         }
 
     @app.post("/api/config/keys")
@@ -302,6 +347,9 @@ def create_app(
             openai_api_key=req.openai_api_key,
             anthropic_api_key=req.anthropic_api_key,
             elevenlabs_api_key=req.elevenlabs_api_key,
+            openai_compat_api_key=req.openai_compat_api_key,
+            openai_compat_base_url=req.openai_compat_base_url,
+            openai_compat_model=req.openai_compat_model,
             gemini_model=req.gemini_model,
             openai_model=req.openai_model,
             anthropic_model=req.anthropic_model,
@@ -314,7 +362,15 @@ def create_app(
 
     @app.get("/api/tools")
     def get_tools() -> Dict[str, Any]:
-        return {"tools": registry.list_tools_metadata()}
+        return {"tools": registry.list_tools_metadata(), "discovered_modules": registry.discovered_modules}
+
+    @app.get("/api/mcp/servers")
+    def get_mcp_servers() -> Dict[str, Any]:
+        return mcp_manager.status()
+
+    @app.post("/api/mcp/connect")
+    async def connect_mcp_servers() -> Dict[str, Any]:
+        return await mcp_manager.connect_and_register(registry)
 
     # ---------- Sessions & Chat ----------
 
@@ -336,7 +392,27 @@ def create_app(
         sess = storage.get_session(session_id)
         if not sess:
             raise HTTPException(status_code=404, detail="Session not found")
-        return {"session": sess, "messages": storage.get_messages(session_id)}
+        return {
+            "session": sess,
+            "messages": storage.get_messages(session_id),
+            "usage": storage.get_session_usage(session_id),
+        }
+
+    @app.get("/api/sessions/{session_id}/usage")
+    def get_session_usage_endpoint(session_id: str) -> Dict[str, Any]:
+        usage = storage.get_session_usage(session_id)
+        return {"usage": usage, "formatted": format_usage_line(usage)}
+
+    @app.get("/api/sessions/{session_id}/checkpoints")
+    def list_session_checkpoints(session_id: str) -> Dict[str, Any]:
+        return {"checkpoints": checkpoints.list_checkpoints(session_id)}
+
+    @app.post("/api/sessions/{session_id}/rollback")
+    def rollback_session_checkpoint(session_id: str) -> Dict[str, Any]:
+        res = checkpoints.rollback_last(session_id)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error", "No checkpoint available"))
+        return res
 
     @app.delete("/api/sessions/{session_id}")
     def delete_session(session_id: str) -> Dict[str, Any]:
@@ -354,6 +430,13 @@ def create_app(
                     user_message=req.message,
                     skill_id=req.skill_id,
                     mode=req.mode,
+                    dry_run=req.dry_run,
+                    plan_mode=req.plan_mode,
+                    plan_approved=req.plan_approved,
+                    auto_plan=req.auto_plan,
+                    enforce_permissions=req.enforce_permissions,
+                    approve_write=req.approve_write,
+                    approve_dangerous=req.approve_dangerous,
                 ):
                     yield f"data: {json.dumps(event, default=str)}\n\n"
             except Exception as exc:
@@ -377,6 +460,13 @@ def create_app(
             user_message=req.message,
             skill_id=req.skill_id,
             mode=req.mode,
+            dry_run=req.dry_run,
+            plan_mode=req.plan_mode,
+            plan_approved=req.plan_approved,
+            auto_plan=req.auto_plan,
+            enforce_permissions=req.enforce_permissions,
+            approve_write=req.approve_write,
+            approve_dangerous=req.approve_dangerous,
         )
 
     @app.post("/api/voice/speak")
@@ -420,9 +510,17 @@ def create_app(
     def list_memory(query: str = "") -> Dict[str, Any]:
         return {"memories": storage.recall_memory(query)}
 
+    @app.get("/api/memory/search")
+    def search_memory(query: str = Query(..., min_length=1), top_k: int = Query(default=5, ge=1, le=20)) -> Dict[str, Any]:
+        return {"query": query, "results": memory_engine.search(query, top_k=top_k)}
+
     @app.post("/api/memory")
     def save_memory(req: SaveMemoryReq) -> Dict[str, Any]:
         return {"memory": storage.save_memory(req.key, req.value, req.category)}
+
+    @app.post("/api/memory/forget")
+    def forget_memory(req: ForgetMemoryReq) -> Dict[str, Any]:
+        return memory_engine.forget(req.key)
 
     @app.delete("/api/memory/{key}")
     def delete_memory(key: str) -> Dict[str, Any]:

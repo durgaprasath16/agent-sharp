@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
@@ -63,6 +64,32 @@ def build_sanitized_subprocess_env() -> Dict[str, str]:
             clean[k] = v
     clean.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
     return clean
+
+
+def build_docker_sandbox_cmd(cmd_str: str, workspace_dir: Path, image: str = "python:3.12-slim") -> List[str]:
+    """Build hardened Docker container command with network disabled, resource caps, and read-only rootfs."""
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--network=none",
+        "--cpus=1",
+        "--memory=512m",
+        "--pids-limit=64",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=64m",
+        "-v",
+        f"{workspace_dir.resolve()}:/workspace:rw",
+        "-w",
+        "/workspace",
+        image,
+        "bash",
+        "--noprofile",
+        "--norc",
+        "-c",
+        cmd_str,
+    ]
 
 
 def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
@@ -191,10 +218,21 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
 
         timeout = max(1, min(timeout_seconds, 60))
         safe_env = build_sanitized_subprocess_env()
+        use_docker = bool(settings.docker_sandbox)
+
+        if use_docker:
+            if not shutil.which("docker"):
+                return {
+                    "ok": False,
+                    "error": "Docker sandbox mode is enabled (FORGEPILOT_DOCKER_SANDBOX=true) but 'docker' binary was not found.",
+                }
+            argv = build_docker_sandbox_cmd(cmd, settings.workspace_dir, settings.docker_image)
+        else:
+            argv = ["bash", "--noprofile", "--norc", "-c", cmd]
 
         def _exec() -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                ["bash", "--noprofile", "--norc", "-c", cmd],
+                argv,
                 cwd=str(settings.workspace_dir),
                 env=safe_env,
                 capture_output=True,
@@ -209,9 +247,12 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
             return {
                 "ok": proc.returncode == 0,
                 "exit_code": proc.returncode,
+                "sandboxed_docker": use_docker,
                 "stdout": stdout,
                 "stderr": stderr,
-                "summary": f"Command exited with code {proc.returncode}: `{cmd}`",
+                "summary": f"Command exited with code {proc.returncode}"
+                + (" (docker sandbox)" if use_docker else "")
+                + f": `{cmd}`",
             }
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"Command timed out after {timeout}s."}

@@ -639,9 +639,10 @@ async function sendPrompt(promptText) {
 
 function handleStreamEvent(ev, pendingId) {
   if (ev.type === "routing") {
+    const tierTag = ev.complexity ? ` [${ev.complexity}]` : "";
     appendTraceCard(
       `route-${ev.step}`,
-      `Router -> ${ev.provider}`,
+      `Router -> ${ev.provider}${tierTag}`,
       `${ev.latency_ms}ms`,
       "",
       `${ev.model}\n${ev.reason || ""}`
@@ -651,6 +652,39 @@ function handleStreamEvent(ev, pendingId) {
       pending.querySelector(".msg-meta").innerHTML =
         `<span class="provider-badge">${escHtml(ev.provider)}</span><span>${escHtml(ev.model)}</span>`;
     }
+  } else if (ev.type === "usage") {
+    appendTraceCard(
+      "session-usage",
+      "Session Usage & Cost",
+      `$${Number(ev.session_usage?.estimated_cost_usd || 0).toFixed(5)}`,
+      "ok",
+      ev.formatted || ""
+    );
+  } else if (ev.type === "plan") {
+    const files = (ev.plan?.candidate_files || []).join(", ");
+    appendTraceCard(
+      "plan-preview",
+      `Plan Mode (${ev.plan?.complexity || "medium"})`,
+      "REVIEW",
+      "running",
+      `Candidate files: ${files}\nReply /approve to execute.`
+    );
+  } else if (ev.type === "approval_required") {
+    appendTraceCard(
+      `gate-${ev.tool_call_id}`,
+      `Safety Gate [${ev.level}] ${ev.tool}`,
+      "BLOCKED",
+      "err",
+      ev.reason || "Explicit approval required."
+    );
+  } else if (ev.type === "rollback") {
+    appendTraceCard(
+      "rollback",
+      "Checkpoint Rollback",
+      ev.result?.ok ? "OK" : "ERR",
+      ev.result?.ok ? "ok" : "err",
+      ev.result?.summary || ev.result?.error || ""
+    );
   } else if (ev.type === "tool_start") {
     $("#inspector-status").textContent = `Running ${ev.tool}...`;
     appendTraceCard(
