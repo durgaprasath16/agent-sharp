@@ -482,7 +482,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .btn-primary, .btn-send {
   background: var(--accent-amber);
   color: #121417;
-  padding: 7px 14px;
+  padding: 6px 11px;
 }
 
 .btn-primary:hover, .btn-send:hover {
@@ -498,7 +498,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: var(--bg-elevated);
   border-color: var(--border-subtle);
   color: var(--text-primary);
-  padding: 7px 12px;
+  padding: 6px 10px;
+}
+
+@media (max-width: 1440px) {
+  .meta-tag,
+  .mode-label {
+    display: none;
+  }
 }
 
 .btn-secondary:hover {
