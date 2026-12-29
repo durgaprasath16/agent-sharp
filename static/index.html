@@ -260,7 +260,7 @@
           </div>
           <div class="field-pair">
             <input type="password" id="key-anthropic" class="text-input" placeholder="ANTHROPIC_API_KEY (leave blank to keep current)" autocomplete="off" />
-            <input type="text" id="model-anthropic" class="text-input model-input" placeholder="claude-sonnet-4-20250514" />
+            <input type="text" id="model-anthropic" class="text-input model-input" placeholder="claude-sonnet-5-6" />
           </div>
         </div>
 
@@ -271,7 +271,7 @@
           </div>
           <div class="field-pair">
             <input type="password" id="key-gemini" class="text-input" placeholder="GEMINI_API_KEY (leave blank to keep current)" autocomplete="off" />
-            <input type="text" id="model-gemini" class="text-input model-input" placeholder="gemini-2.5-flash" />
+            <input type="text" id="model-gemini" class="text-input model-input" placeholder="gemini-helium" />
           </div>
         </div>
 
@@ -282,7 +282,7 @@
           </div>
           <div class="field-pair">
             <input type="password" id="key-openai" class="text-input" placeholder="OPENAI_API_KEY (leave blank to keep current)" autocomplete="off" />
-            <input type="text" id="model-openai" class="text-input model-input" placeholder="gpt-4o-mini" />
+            <input type="text" id="model-openai" class="text-input model-input" placeholder="gpt-6.2-sol" />
           </div>
         </div>
 
@@ -297,8 +297,45 @@
         <div class="modal-footer">
           <span class="muted" id="settings-feedback">Keys stay in server memory and are never printed in responses.</span>
           <div class="modal-footer-btns">
+            <button type="button" class="btn-secondary" id="btn-lock-session">Lock Session</button>
             <button type="button" class="btn-secondary" id="btn-cancel-settings">Cancel</button>
             <button type="submit" class="btn-primary">Save &amp; Activate</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Access Token Unlock Modal -->
+  <div class="modal-backdrop hidden" id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="auth-modal-title">Unlock AGENT # Studio</h2>
+          <p class="muted">Enter your <code>FORGEPILOT_ACCESS_TOKEN</code> to authenticate API requests, chat streaming, and media previews.</p>
+        </div>
+      </div>
+
+      <form id="auth-form" class="settings-form">
+        <div class="provider-field-group">
+          <div class="provider-field-head">
+            <strong>Access Token</strong>
+            <span class="status-pill" id="auth-status-pill">Locked</span>
+          </div>
+          <input
+            type="password"
+            id="access-token-input"
+            class="text-input"
+            placeholder="Paste FORGEPILOT_ACCESS_TOKEN"
+            autocomplete="off"
+            required
+          />
+        </div>
+
+        <div class="modal-footer">
+          <span class="muted" id="auth-feedback">Stored only in this browser tab's sessionStorage.</span>
+          <div class="modal-footer-btns">
+            <button type="submit" class="btn-primary" id="btn-unlock-submit">Unlock Studio</button>
           </div>
         </div>
       </form>

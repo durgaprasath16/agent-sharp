@@ -1,4 +1,4 @@
-"""Developer workflow tools: files, code search, sandboxed shell commands, and git."""
+"""Developer workflow tools: files, code search, opt-in shell commands, and git."""
 
 from __future__ import annotations
 
@@ -22,6 +22,47 @@ BLOCKED_SHELL_PATTERNS = [
     r"\breboot\b",
     r":\(\)\s*\{\s*:\|:\s*&\s*\};:",
 ]
+
+SAFE_SUBPROCESS_ENV_KEYS = {
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+}
+
+SENSITIVE_ENV_MARKERS = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASS",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+)
+
+
+def build_sanitized_subprocess_env() -> Dict[str, str]:
+    """Return a minimal subprocess environment with all API keys and secrets removed."""
+    clean: Dict[str, str] = {}
+    for k, v in os.environ.items():
+        upper = k.upper()
+        if any(marker in upper for marker in SENSITIVE_ENV_MARKERS):
+            continue
+        if k in SAFE_SUBPROCESS_ENV_KEYS:
+            clean[k] = v
+    clean.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    return clean
 
 
 def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
@@ -88,7 +129,7 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         }
 
     def write_file(path: str, content: str, append: bool = False) -> Dict[str, Any]:
-        target = settings.resolve_workspace_path(path)
+        target = settings.resolve_write_path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if append else "w"
         with target.open(mode, encoding="utf-8") as fh:
@@ -135,19 +176,27 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         }
 
     async def run_shell(command: str, timeout_seconds: int = 20) -> Dict[str, Any]:
+        if not settings.enable_shell:
+            return {
+                "ok": False,
+                "error": "Shell execution is disabled by default. Set FORGEPILOT_ENABLE_SHELL=true to opt in.",
+            }
+
         cmd = command.strip()
         if not cmd:
             return {"ok": False, "error": "Command cannot be empty."}
         for pat in BLOCKED_SHELL_PATTERNS:
             if re.search(pat, cmd, re.IGNORECASE):
-                return {"ok": False, "error": "Command blocked by ForgePilot safety guardrails."}
+                return {"ok": False, "error": "Command blocked by AGENT # safety guardrails."}
 
         timeout = max(1, min(timeout_seconds, 60))
+        safe_env = build_sanitized_subprocess_env()
 
         def _exec() -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                ["bash", "-lc", cmd],
+                ["bash", "--noprofile", "--norc", "-c", cmd],
                 cwd=str(settings.workspace_dir),
+                env=safe_env,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -167,28 +216,144 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"Command timed out after {timeout}s."}
 
+    SAFE_GIT_CONFIG_EXACT_KEYS = {
+        "core.repositoryformatversion",
+        "core.filemode",
+        "core.bare",
+        "core.logallrefupdates",
+        "core.ignorecase",
+        "core.precomposeunicode",
+        "core.autocrlf",
+        "core.symlinks",
+        "init.defaultbranch",
+        "user.name",
+        "user.email",
+        "pull.rebase",
+        "push.default",
+        "push.autosetupremote",
+    }
+
+    def _is_safe_git_config_entry(key: str, value: str) -> bool:
+        lk = key.strip().lower()
+        if lk in SAFE_GIT_CONFIG_EXACT_KEYS:
+            return True
+        if re.fullmatch(r"branch\.[^.]+\.(remote|merge)", lk):
+            return True
+        if re.fullmatch(r"remote\.[^.]+\.fetch", lk):
+            return True
+        if re.fullmatch(r"remote\.[^.]+\.url", lk):
+            return not value.strip().lower().startswith("ext::")
+        return False
+
     async def git_status_diff(include_diff: bool = False) -> Dict[str, Any]:
+        ws = settings.workspace_dir.resolve()
+        git_dir = ws / ".git"
+        if not os.path.lexists(git_dir):
+            return {
+                "ok": True,
+                "is_git_repo": False,
+                "summary": "Workspace is not initialized as a Git repository yet.",
+            }
+        if git_dir.is_symlink() or not git_dir.is_dir():
+            return {
+                "ok": False,
+                "error": "Refused to run git: workspace .git must be a regular directory (not a symlink or gitfile).",
+            }
+
+        git_config = git_dir / "config"
+        if os.path.lexists(git_config) and (git_config.is_symlink() or not git_config.is_file()):
+            return {
+                "ok": False,
+                "error": "Refused to run git: workspace .git/config must be a regular file.",
+            }
+
+        safe_env = build_sanitized_subprocess_env()
+        safe_env.update(
+            {
+                "GIT_DIR": str(git_dir),
+                "GIT_WORK_TREE": str(ws),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_ATTR_NOSYSTEM": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_PAGER": "cat",
+                "GIT_EXTERNAL_DIFF": "",
+            }
+        )
+
+        hardened_git_prefix = [
+            "git",
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "protocol.ext.allow=never",
+        ]
+
         def _run_git(args: List[str]) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                ["git", *args],
-                cwd=str(settings.workspace_dir),
+                [*hardened_git_prefix, *args],
+                cwd=str(ws),
+                env=safe_env,
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
+
+        # Audit .git/config with --no-includes before running status/diff so filter.*, diff.*,
+        # core.fsmonitor, include.*, hooksPath, pager.*, or other command-executing keys cannot run.
+        if git_config.exists():
+            cfg_proc = await asyncio.to_thread(
+                _run_git, ["config", "--no-includes", "--file", str(git_config), "--list", "--null"]
+            )
+            if cfg_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "error": "Refused to run git: could not safely parse workspace .git/config.",
+                }
+            unsafe_keys: List[str] = []
+            for entry in cfg_proc.stdout.split("\0"):
+                if not entry:
+                    continue
+                if "\n" in entry:
+                    key, val = entry.split("\n", 1)
+                else:
+                    key, val = entry, ""
+                if not _is_safe_git_config_entry(key, val):
+                    unsafe_keys.append(key)
+            if unsafe_keys:
+                return {
+                    "ok": False,
+                    "error": (
+                        "Refused to run git: disallowed config key(s) in workspace .git/config: "
+                        + ", ".join(sorted(set(unsafe_keys)))
+                    ),
+                }
 
         check = await asyncio.to_thread(_run_git, ["rev-parse", "--is-inside-work-tree"])
         if check.returncode != 0:
             return {
                 "ok": True,
                 "is_git_repo": False,
-                "summary": "Workspace is not initialized as a Git repository yet. You can run `git init` via run_shell.",
+                "summary": "Workspace is not initialized as a Git repository yet.",
             }
 
         status = await asyncio.to_thread(_run_git, ["status", "--short", "--branch"])
         diff_text = ""
         if include_diff:
-            diff_proc = await asyncio.to_thread(_run_git, ["diff", "--stat"])
+            diff_proc = await asyncio.to_thread(
+                _run_git, ["diff", "--no-ext-diff", "--no-textconv", "--stat"]
+            )
             diff_text = (diff_proc.stdout or "")[:6000]
 
         return {
@@ -201,7 +366,7 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
 
     registry.register(
         name="list_files",
-        description="List files and folders inside the ForgePilot workspace.",
+        description="List files and folders inside the AGENT # workspace.",
         category="dev",
         parameters={
             "type": "object",
@@ -256,20 +421,24 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         },
         handler=search_code,
     )
-    registry.register(
-        name="run_shell",
-        description="Execute a shell command safely inside the workspace directory (e.g., pytest, python3, git).",
-        category="dev",
-        parameters={
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "description": "Bash command to run inside the workspace."},
-                "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (max 60)."},
+    if settings.enable_shell:
+        registry.register(
+            name="run_shell",
+            description=(
+                "Execute a host shell command inside the workspace directory (opt-in via FORGEPILOT_ENABLE_SHELL=true; "
+                "not OS-sandboxed; API keys are stripped from the environment)."
+            ),
+            category="dev",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Bash command to run inside the workspace."},
+                    "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (max 60)."},
+                },
+                "required": ["command"],
             },
-            "required": ["command"],
-        },
-        handler=run_shell,
-    )
+            handler=run_shell,
+        )
     registry.register(
         name="git_status_diff",
         description="Check git branch, modified files, and optional diff summary in the workspace.",

@@ -1,5 +1,7 @@
 /* ForgePilot Frontend Controller — SSE Streaming, Tool Inspector, Multi-LLM Router & Media Studio */
 
+const TOKEN_STORAGE_KEY = "agent_sharp_access_token";
+
 const state = {
   sessions: [],
   activeSessionId: null,
@@ -13,6 +15,7 @@ const state = {
   listening: false,
   recognition: null,
   activeAudio: null,
+  accessToken: sessionStorage.getItem(TOKEN_STORAGE_KEY) || "",
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -199,8 +202,44 @@ function renderMarkdown(md) {
   return text;
 }
 
+function authHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (state.accessToken) {
+    headers["Authorization"] = `Bearer ${state.accessToken}`;
+  }
+  return headers;
+}
+
+function showAuthModal(message = "") {
+  const modal = $("#auth-modal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  $("#auth-status-pill").textContent = "Locked";
+  $("#auth-status-pill").className = "status-pill";
+  if (message) {
+    $("#auth-feedback").textContent = message;
+  }
+  setTimeout(() => $("#access-token-input")?.focus(), 40);
+}
+
+function hideAuthModal() {
+  const modal = $("#auth-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
 async function api(path, options = {}) {
-  const res = await fetch(path, options);
+  const opts = {
+    credentials: "same-origin",
+    ...options,
+    headers: authHeaders(options.headers || {}),
+  };
+  const res = await fetch(path, opts);
+  if (res.status === 401) {
+    state.accessToken = "";
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    showAuthModal("Access token required or invalid. Enter FORGEPILOT_ACCESS_TOKEN to continue.");
+    throw new Error("Unauthorized (HTTP 401)");
+  }
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
@@ -214,8 +253,9 @@ async function api(path, options = {}) {
 
 /* ---------- Boot & Config ---------- */
 
-async function init() {
-  bindEvents();
+async function bootstrapWorkspace() {
+  await api("/api/auth/session", { method: "POST" });
+  hideAuthModal();
   const cfg = await api("/api/config");
   state.providers = cfg.providers || {};
   state.skills = cfg.skills || [];
@@ -226,6 +266,19 @@ async function init() {
   renderProviders();
   await loadSessions();
   await Promise.all([loadWorkflows(), loadTasks(), loadMemory(), loadFiles()]);
+}
+
+async function init() {
+  bindEvents();
+  if (!state.accessToken) {
+    showAuthModal("Enter FORGEPILOT_ACCESS_TOKEN to unlock AGENT # Studio.");
+    return;
+  }
+  try {
+    await bootstrapWorkspace();
+  } catch (_) {
+    // 401 handler already opens the unlock modal
+  }
 }
 
 function renderSkills() {
@@ -396,7 +449,7 @@ function buildAssetPreviewCard(asset) {
       ${preview}
       <div class="asset-preview-caption">
         <span>${escHtml(asset.path)}</span>
-        <a href="${escHtml(asset.url)}" target="_blank" rel="noopener">Open</a>
+        <a href="${escHtml(asset.url)}" target="_blank" rel="noopener noreferrer">Open</a>
       </div>
     </div>`;
 }
@@ -523,7 +576,8 @@ async function sendPrompt(promptText) {
   try {
     const res = await fetch("/api/chat/stream", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         session_id: state.activeSessionId,
         message: text,
@@ -531,6 +585,13 @@ async function sendPrompt(promptText) {
         mode: state.mode,
       }),
     });
+
+    if (res.status === 401) {
+      state.accessToken = "";
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      showAuthModal("Session locked. Re-enter FORGEPILOT_ACCESS_TOKEN.");
+      throw new Error("Unauthorized (HTTP 401)");
+    }
 
     if (!res.ok || !res.body) {
       throw new Error(`Stream request failed (HTTP ${res.status})`);
@@ -725,7 +786,7 @@ async function loadFiles() {
           ${body}
           <div class="asset-preview-caption">
             <span>${escHtml(f.path)}</span>
-            <a href="${escHtml(f.url)}" target="_blank" rel="noopener">Open</a>
+            <a href="${escHtml(f.url)}" target="_blank" rel="noopener noreferrer">Open</a>
           </div>
         </div>`;
     })
@@ -980,6 +1041,45 @@ function bindEvents() {
   $("#btn-open-settings-footer").addEventListener("click", openModal);
   $("#btn-close-settings").addEventListener("click", closeModal);
   $("#btn-cancel-settings").addEventListener("click", closeModal);
+
+  $("#btn-lock-session")?.addEventListener("click", async () => {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch (_) {}
+    state.accessToken = "";
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    closeModal();
+    showAuthModal("Session locked. Enter FORGEPILOT_ACCESS_TOKEN to unlock.");
+  });
+
+  $("#auth-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("#access-token-input");
+    const candidate = (input?.value || "").trim();
+    if (!candidate) return;
+    const btn = $("#btn-unlock-submit");
+    btn.disabled = true;
+    btn.textContent = "Verifying...";
+    state.accessToken = candidate;
+    try {
+      await bootstrapWorkspace();
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, candidate);
+      if (input) input.value = "";
+      $("#auth-status-pill").textContent = "Unlocked";
+      $("#auth-status-pill").className = "status-pill ready";
+      $("#auth-feedback").textContent = "Unlocked!";
+    } catch (err) {
+      state.accessToken = "";
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      $("#auth-feedback").textContent =
+        err?.message && !String(err.message).includes("401")
+          ? `Unlock failed: ${err.message}`
+          : "Invalid access token. Check FORGEPILOT_ACCESS_TOKEN and try again.";
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Unlock Studio";
+    }
+  });
 
   $("#settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();

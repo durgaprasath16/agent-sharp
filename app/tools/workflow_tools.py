@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from app.config import Settings
 from app.storage import Storage
 from app.tools.registry import ToolRegistry
 
 
-def register_workflow_tools(registry: ToolRegistry, storage: Storage) -> None:
+def register_workflow_tools(
+    registry: ToolRegistry, storage: Storage, settings: Optional[Settings] = None
+) -> None:
+    def _shell_allowed() -> bool:
+        return bool(settings and settings.enable_shell)
+
     def save_memory(key: str, value: str, category: str = "general") -> Dict[str, Any]:
         if not key.strip():
             return {"ok": False, "error": "Memory key cannot be empty."}
@@ -92,6 +98,12 @@ def register_workflow_tools(registry: ToolRegistry, storage: Storage) -> None:
             return {"ok": False, "error": "Workflow name is required."}
         if not steps:
             return {"ok": False, "error": "Workflow must include at least one step."}
+        for step in steps:
+            if step.get("tool") == "run_shell" and not _shell_allowed():
+                return {
+                    "ok": False,
+                    "error": "Workflow step 'run_shell' is disabled by default. Set FORGEPILOT_ENABLE_SHELL=true to opt in.",
+                }
         wf = storage.save_workflow(name.strip(), description.strip(), steps)
         return {
             "ok": True,
@@ -122,6 +134,11 @@ def register_workflow_tools(registry: ToolRegistry, storage: Storage) -> None:
             tool_args = step.get("arguments", {})
             if not tool_name or tool_name == "run_workflow":
                 step_results.append({"step": idx, "tool": tool_name, "ok": False, "error": "Invalid workflow step tool."})
+                all_ok = False
+                break
+            if tool_name == "run_shell" and not _shell_allowed():
+                err = "Shell execution is disabled by default. Set FORGEPILOT_ENABLE_SHELL=true to opt in."
+                step_results.append({"step": idx, "tool": tool_name, "ok": False, "error": err})
                 all_ok = False
                 break
             res = await registry.execute(tool_name, tool_args)
