@@ -113,6 +113,22 @@
           </div>
         </div>
 
+        <div class="voice-recorder-bar hidden" id="voice-recorder-bar" role="region" aria-label="Voice Recorder for Cloning">
+          <div class="voice-rec-left">
+            <span class="rec-dot" id="voice-rec-dot" aria-hidden="true"></span>
+            <strong id="voice-rec-status">Recording voice sample...</strong>
+            <span class="rec-timer" id="voice-rec-timer">00:00</span>
+            <audio id="voice-rec-audio" controls class="hidden"></audio>
+          </div>
+          <div class="voice-rec-actions">
+            <input type="text" id="voice-profile-name" class="text-input voice-name-input" value="My Voice" placeholder="Voice profile name" aria-label="Voice profile name" />
+            <button type="button" class="btn-secondary" id="btn-stop-voice-rec">Stop</button>
+            <button type="button" class="btn-secondary hidden" id="btn-save-voice-rec">Save Sample</button>
+            <button type="button" class="btn-primary hidden" id="btn-clone-voice-rec">Clone &amp; Activate</button>
+            <button type="button" class="btn-ghost-sm" id="btn-discard-voice-rec" title="Discard recording">&times;</button>
+          </div>
+        </div>
+
         <form class="composer" id="chat-form">
           <div class="v2-toolbar" aria-label="Agent safety and mode controls">
             <label class="toggle-chip" title="Preview unified file diffs without modifying disk">
@@ -138,8 +154,11 @@
               <input type="file" id="chat-file-upload" hidden />
               <span>+ File</span>
             </label>
-            <button type="button" class="btn-mic" id="btn-mic" aria-pressed="false" aria-label="Start voice input (Alt+M)" title="Dictate prompt by voice (Alt+M)">
+            <button type="button" class="btn-mic" id="btn-mic" aria-pressed="false" aria-label="Start voice dictation (Alt+M)" title="Dictate text by voice (Alt+M)">
               Mic
+            </button>
+            <button type="button" class="btn-rec-voice" id="btn-rec-voice" aria-pressed="false" aria-label="Record raw voice audio for cloning" title="Record your real voice sample (30-60s) for voice cloning">
+              Rec Voice
             </button>
             <textarea
               id="chat-input"

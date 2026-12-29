@@ -186,6 +186,11 @@ class VoiceSpeakReq(BaseModel):
     voice_id: Optional[str] = None
 
 
+class VoiceCloneReq(BaseModel):
+    profile_path: str = Field(..., min_length=1, max_length=300)
+    voice_name: str = Field(default="My Voice", min_length=1, max_length=80)
+
+
 def create_app(
     app_settings: Optional[Settings] = None,
     *,
@@ -482,6 +487,181 @@ def create_app(
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "TTS generation failed"))
         return res
+
+    VOICE_RECORD_MAX_BYTES = 25 * 1024 * 1024  # 25 MiB
+    ALLOWED_VOICE_EXTS = {".webm", ".wav", ".mp3", ".m4a", ".ogg"}
+
+    @app.post("/api/voice/record")
+    async def voice_record_upload(
+        request: Request,
+        file: UploadFile = File(...),
+        profile_name: str = Query(default="my_voice", min_length=1, max_length=60),
+    ) -> Dict[str, Any]:
+        """Save a browser-recorded voice sample safely into workspace/media/voice_samples/."""
+        import re as _re
+        import subprocess as _subprocess
+        import uuid as _uuid
+
+        raw_filename = file.filename or "recording.webm"
+        if any(part.lower() == ".git" for part in Path(raw_filename.replace("\\", "/")).parts) or any(
+            part.lower() == ".git" for part in Path(profile_name.replace("\\", "/")).parts
+        ):
+            await file.close()
+            raise HTTPException(status_code=403, detail="Access denied: writing to .git paths is forbidden.")
+
+        ext = Path(raw_filename).suffix.lower() or ".webm"
+        if ext not in ALLOWED_VOICE_EXTS:
+            await file.close()
+            raise HTTPException(status_code=400, detail=f"Unsupported audio format '{ext}'. Use webm, wav, mp3, m4a, or ogg.")
+
+        safe_slug = _re.sub(r"[^a-zA-Z0-9_-]+", "_", profile_name.strip()).strip("_")[:40] or "my_voice"
+        tag = _uuid.uuid4().hex[:6]
+        raw_rel = f"media/voice_samples/{safe_slug}_{tag}{ext}"
+        try:
+            dest = cfg.resolve_write_path(raw_rel)
+        except ValueError as exc:
+            await file.close()
+            raise HTTPException(status_code=403, detail=str(exc))
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > VOICE_RECORD_MAX_BYTES:
+            await file.close()
+            raise HTTPException(status_code=413, detail="Voice recording exceeds 25MB limit.")
+
+        total_bytes = 0
+        tmp_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=str(dest.parent), prefix=".vrec_", delete=False) as tf:
+                tmp_path = Path(tf.name)
+                while True:
+                    chunk = await file.read(UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > VOICE_RECORD_MAX_BYTES:
+                        raise HTTPException(status_code=413, detail="Voice recording exceeds 25MB limit.")
+                    tf.write(chunk)
+            os.replace(str(tmp_path), str(dest))
+            tmp_path = None
+        finally:
+            await file.close()
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+
+        # Normalize to clean 24kHz mono WAV when FFmpeg is available and input is valid audio
+        final_dest = dest
+        if shutil.which("ffmpeg") and ext != ".wav":
+            wav_rel = f"media/voice_samples/{safe_slug}_{tag}.wav"
+            wav_dest = cfg.resolve_write_path(wav_rel)
+            proc = _subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", str(dest),
+                    "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le",
+                    str(wav_dest),
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+            if proc.returncode == 0 and wav_dest.exists() and wav_dest.stat().st_size > 44:
+                final_dest = wav_dest
+                total_bytes = wav_dest.stat().st_size
+
+        final_rel = str(final_dest.relative_to(cfg.workspace_dir))
+        storage.save_memory("voice_profile_name", profile_name.strip(), "voice")
+        storage.save_memory("voice_profile_path", final_rel, "voice")
+        return {
+            "ok": True,
+            "profile_name": profile_name.strip(),
+            "path": final_rel,
+            "url": f"/api/files/raw?path={final_rel}",
+            "size_bytes": total_bytes,
+        }
+
+    @app.get("/api/voice/profiles")
+    def list_voice_profiles() -> Dict[str, Any]:
+        """List saved voice recordings and the active voice clone configuration."""
+        samples_dir = cfg.workspace_dir / "media" / "voice_samples"
+        samples: List[Dict[str, Any]] = []
+        if samples_dir.exists() and samples_dir.is_dir():
+            for fp in sorted(samples_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if fp.is_file() and fp.suffix.lower() in ALLOWED_VOICE_EXTS:
+                    rel = str(fp.relative_to(cfg.workspace_dir))
+                    samples.append(
+                        {
+                            "name": fp.name,
+                            "path": rel,
+                            "url": f"/api/files/raw?path={rel}",
+                            "size_bytes": fp.stat().st_size,
+                        }
+                    )
+        mem = {m["key"]: m["value"] for m in storage.recall_memory("voice")}
+        return {
+            "profiles": samples,
+            "active_voice_profile_path": mem.get("voice_profile_path", ""),
+            "active_voice_profile_name": mem.get("voice_profile_name", ""),
+            "elevenlabs_voice_id": cfg.elevenlabs_voice_id,
+            "elevenlabs_configured": bool(cfg.get_provider_key("elevenlabs")),
+        }
+
+    @app.post("/api/voice/clone")
+    async def voice_clone_profile(req: VoiceCloneReq) -> Dict[str, Any]:
+        """Register a recorded voice sample as an ElevenLabs Instant Voice Clone (or active local reference)."""
+        import httpx as _httpx
+
+        try:
+            sample_path = cfg.resolve_workspace_path(req.profile_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if not sample_path.exists() or not sample_path.is_file():
+            raise HTTPException(status_code=404, detail="Voice sample file not found.")
+
+        storage.save_memory("voice_profile_name", req.voice_name.strip(), "voice")
+        storage.save_memory("voice_profile_path", str(sample_path.relative_to(cfg.workspace_dir)), "voice")
+
+        el_key = cfg.get_provider_key("elevenlabs")
+        if not el_key:
+            return {
+                "ok": True,
+                "mode": "local_reference",
+                "voice_name": req.voice_name.strip(),
+                "profile_path": str(sample_path.relative_to(cfg.workspace_dir)),
+                "summary": (
+                    f"Saved '{req.voice_name.strip()}' as your active local voice profile. "
+                    "Add an ElevenLabs API key in API Keys to activate cloud Instant Voice Cloning."
+                ),
+            }
+
+        async with _httpx.AsyncClient(timeout=45.0) as client:
+            with sample_path.open("rb") as audio_fh:
+                resp = await client.post(
+                    "https://api.elevenlabs.io/v1/voices/add",
+                    headers={"xi-api-key": el_key},
+                    data={
+                        "name": req.voice_name.strip(),
+                        "description": "AGENT # Studio personal voice clone",
+                    },
+                    files={"files": (sample_path.name, audio_fh, "audio/wav")},
+                )
+        if resp.status_code not in (200, 201):
+            raise HTTPException(
+                status_code=400,
+                detail=f"ElevenLabs voice clone failed (HTTP {resp.status_code}): {resp.text[:240]}",
+            )
+        voice_id = str(resp.json().get("voice_id", "")).strip()
+        if not voice_id:
+            raise HTTPException(status_code=502, detail="ElevenLabs did not return a voice_id.")
+
+        cfg.elevenlabs_voice_id = voice_id
+        storage.save_memory("cloned_elevenlabs_voice_id", voice_id, "voice")
+        return {
+            "ok": True,
+            "mode": "elevenlabs_instant_clone",
+            "voice_name": req.voice_name.strip(),
+            "voice_id": voice_id,
+            "profile_path": str(sample_path.relative_to(cfg.workspace_dir)),
+            "summary": f"Voice '{req.voice_name.strip()}' cloned on ElevenLabs and activated ({voice_id}).",
+        }
 
     # ---------- Tasks, Memory, Workflows ----------
 
