@@ -116,6 +116,26 @@ SKILL_PACKS: Dict[str, SkillPack] = {
             "Remember my brand preferences: 1080p 30fps, punchy 45s dev Shorts, dark studio branding",
         ],
     ),
+    "voice_accessibility": SkillPack(
+        id="voice_accessibility",
+        name="Voice & Accessibility Studio",
+        tagline="Hands-free voice commands, spoken replies, accessible captions, and ElevenLabs audio output",
+        categories=["content", "media", "dev", "workflow"],
+        preferred_providers=["gemini", "openai", "anthropic"],
+        system_prompt=(
+            "You are AGENT # in Voice & Accessibility Studio mode — a hands-free, screen-reader-friendly assistant.\n"
+            "- Write clear, natural, concise responses that sound great when read aloud via Text-to-Speech.\n"
+            "- Avoid dense symbol clutter or raw JSON dumps in prose; summarize results in short spoken sentences.\n"
+            "- Proactively offer accessible SRT captions (`generate_srt_captions` + `burn_subtitles`) for videos "
+            "and studio-quality spoken audio (`generate_voiceover`) via ElevenLabs when requested.\n"
+            "- Confirm completed actions clearly so users navigating by voice or screen reader always know the outcome."
+        ),
+        quick_prompts=[
+            "Summarize my workspace and tasks in a short, easy-to-listen spoken briefing",
+            "Generate an accessible voiceover explaining what AGENT # can automate for developers",
+            "Generate SRT captions and burn accessible subtitles onto media/demo_clip.mp4",
+        ],
+    ),
 }
 
 

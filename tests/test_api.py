@@ -21,6 +21,8 @@ def test_health_config_and_static_ui(tmp_path: Path):
     r = client.get("/")
     assert r.status_code == 200
     assert "AGENT #" in r.text
+    assert 'id="btn-mic"' in r.text
+    assert 'id="btn-voice-toggle"' in r.text
 
     h = client.get("/api/health").json()
     assert h["status"] == "ok"
@@ -28,7 +30,8 @@ def test_health_config_and_static_ui(tmp_path: Path):
     assert h["tool_count"] >= 20
 
     cfg = client.get("/api/config").json()
-    assert len(cfg["skills"]) >= 5
+    assert len(cfg["skills"]) >= 6
+    assert any(s["id"] == "voice_accessibility" for s in cfg["skills"])
 
 
 def test_session_chat_stream_and_tasks_api(tmp_path: Path):
@@ -58,3 +61,17 @@ def test_session_chat_stream_and_tasks_api(tmp_path: Path):
     # Path traversal blocked on file serving endpoint
     bad = client.get("/api/files/raw", params={"path": "../../etc/passwd"})
     assert bad.status_code == 403
+
+
+def test_voice_accessibility_speak_endpoint(tmp_path: Path):
+    client = _make_client(tmp_path)
+    res = client.post("/api/voice/speak", json={"text": "AGENT sharp voice accessibility is working cleanly."})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["ok"] is True
+    assert data["media_type"] == "audio"
+    assert data["size_kb"] > 0
+
+    audio_resp = client.get(data["output_url"])
+    assert audio_resp.status_code == 200
+    assert len(audio_resp.content) > 500

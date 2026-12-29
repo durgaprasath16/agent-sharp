@@ -80,6 +80,9 @@
               <option value="local">Local Tool Runner</option>
             </select>
           </label>
+          <button class="btn-secondary" id="btn-voice-toggle" aria-pressed="false" title="Toggle hands-free spoken replies (Alt+S)">
+            Voice: Off
+          </button>
           <button class="btn-secondary" id="btn-toggle-inspector" title="Toggle Tool Inspector">
             Tool Trace
           </button>
@@ -89,9 +92,11 @@
         </div>
       </header>
 
+      <div id="sr-announcer" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
+
       <!-- VIEW 1: Studio Chat -->
       <section class="view-panel active" id="view-chat">
-        <div class="chat-stream" id="chat-stream">
+        <div class="chat-stream" id="chat-stream" role="log" aria-live="polite" aria-label="Conversation messages">
           <!-- Messages rendered dynamically -->
         </div>
 
@@ -101,16 +106,19 @@
               <input type="file" id="chat-file-upload" hidden />
               <span>+ File</span>
             </label>
+            <button type="button" class="btn-mic" id="btn-mic" aria-pressed="false" aria-label="Start voice input (Alt+M)" title="Dictate prompt by voice (Alt+M)">
+              Mic
+            </button>
             <textarea
               id="chat-input"
               rows="1"
-              placeholder="Ask AGENT # to edit videos, write code, generate voiceovers, or automate a workflow..."
+              placeholder="Ask AGENT # by text or click Mic (Alt+M) for hands-free voice commands..."
               aria-label="Message AGENT #"
             ></textarea>
             <button type="submit" class="btn-send" id="btn-send">Send</button>
           </div>
           <div class="composer-hint" id="composer-status">
-            Enter to send &middot; Shift+Enter for new line &middot; Supports Gemini + OpenAI + Anthropic + Local FFmpeg/Dev Tools
+            Enter to send &middot; Alt+M Voice Mic &middot; Alt+S Auto-Read Aloud &middot; Esc Stop Speech
           </div>
         </form>
       </section>

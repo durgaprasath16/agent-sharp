@@ -77,6 +77,11 @@ class SaveWorkflowReq(BaseModel):
     steps: List[Dict[str, Any]] = Field(..., min_length=1)
 
 
+class VoiceSpeakReq(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2500)
+    voice_id: Optional[str] = None
+
+
 def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
     cfg = app_settings or default_settings
     storage = Storage(cfg.db_path)
@@ -215,6 +220,20 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
             skill_id=req.skill_id,
             mode=req.mode,
         )
+
+    @app.post("/api/voice/speak")
+    async def voice_speak(req: VoiceSpeakReq) -> Dict[str, Any]:
+        """Generate accessible HD spoken audio via ElevenLabs for any assistant message."""
+        import uuid as _uuid
+
+        out_rel = f"media/tts_{_uuid.uuid4().hex[:8]}.mp3"
+        res = await registry.execute(
+            "generate_voiceover",
+            {"text": req.text, "output_path": out_rel, "voice_id": req.voice_id},
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "TTS generation failed"))
+        return res
 
     # ---------- Tasks, Memory, Workflows ----------
 

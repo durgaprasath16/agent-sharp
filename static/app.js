@@ -9,10 +9,151 @@ const state = {
   providers: {},
   tools: [],
   streaming: false,
+  voiceAutoRead: false,
+  listening: false,
+  recognition: null,
+  activeAudio: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+function announceSR(msg) {
+  const el = $("#sr-announcer");
+  if (!el) return;
+  el.textContent = "";
+  setTimeout(() => {
+    el.textContent = msg;
+  }, 30);
+}
+
+function stripMarkdownForSpeech(md) {
+  return String(md || "")
+    .replace(/```[\s\S]*?```/g, " Code block omitted. ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/[#>*_~]/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stopSpeaking() {
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+  if (state.activeAudio) {
+    state.activeAudio.pause();
+    state.activeAudio = null;
+  }
+}
+
+function speakTextBrowser(text) {
+  const clean = stripMarkdownForSpeech(text);
+  if (!clean) return;
+  if (!("speechSynthesis" in window)) {
+    announceSR("Browser speech synthesis is not supported here.");
+    return;
+  }
+  stopSpeaking();
+  const utter = new SpeechSynthesisUtterance(clean.slice(0, 1800));
+  utter.rate = 1.02;
+  utter.pitch = 1.0;
+  window.speechSynthesis.speak(utter);
+  announceSR("Reading response aloud.");
+}
+
+async function speakTextElevenLabs(text, triggerBtn) {
+  const clean = stripMarkdownForSpeech(text).slice(0, 1400);
+  if (!clean) return;
+  const origLabel = triggerBtn ? triggerBtn.textContent : "";
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Generating...";
+  }
+  try {
+    const res = await api("/api/voice/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: clean }),
+    });
+    stopSpeaking();
+    const audio = new Audio(`${res.output_url}&t=${Date.now()}`);
+    state.activeAudio = audio;
+    await audio.play();
+    announceSR("Playing studio HD voiceover.");
+  } catch (err) {
+    // Graceful fallback to instant browser TTS if ElevenLabs isn't reachable
+    speakTextBrowser(clean);
+    $("#composer-status").textContent = `HD Voice unavailable (${err.message}); using browser voice instead.`;
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origLabel;
+    }
+  }
+}
+
+function toggleVoiceMic() {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const micBtn = $("#btn-mic");
+  if (!SpeechRec) {
+    $("#composer-status").textContent =
+      "Voice dictation requires a browser with Web Speech API (Chrome/Edge/Safari).";
+    announceSR("Voice microphone is not supported in this browser.");
+    return;
+  }
+
+  if (state.listening && state.recognition) {
+    state.recognition.stop();
+    return;
+  }
+
+  const rec = new SpeechRec();
+  rec.lang = "en-US";
+  rec.interimResults = true;
+  rec.continuous = false;
+  state.recognition = rec;
+
+  rec.onstart = () => {
+    state.listening = true;
+    micBtn.classList.add("listening");
+    micBtn.setAttribute("aria-pressed", "true");
+    micBtn.textContent = "Listening...";
+    $("#composer-status").textContent = "Listening — speak your command for AGENT # now...";
+    announceSR("Microphone listening.");
+  };
+
+  rec.onresult = (event) => {
+    let transcript = "";
+    for (let i = 0; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript;
+    }
+    $("#chat-input").value = transcript.trim();
+  };
+
+  rec.onerror = (ev) => {
+    $("#composer-status").textContent = `Voice input error: ${ev.error}`;
+    announceSR(`Voice input error: ${ev.error}`);
+  };
+
+  rec.onend = () => {
+    state.listening = false;
+    micBtn.classList.remove("listening");
+    micBtn.setAttribute("aria-pressed", "false");
+    micBtn.textContent = "Mic";
+    const spoken = $("#chat-input").value.trim();
+    if (spoken) {
+      $("#composer-status").textContent = `Captured voice command: "${spoken.slice(0, 60)}" — press Enter to send.`;
+      announceSR("Voice command captured.");
+      $("#chat-input").focus();
+    } else {
+      $("#composer-status").textContent =
+        "Enter to send · Alt+M Voice Mic · Alt+S Auto-Read Aloud · Esc Stop Speech";
+    }
+  };
+
+  rec.start();
+}
 
 function escHtml(str) {
   return String(str ?? "")
@@ -300,6 +441,10 @@ function buildMessageHtml(m) {
         <span class="provider-badge ${badgeCls}">${escHtml(m.provider || "local")}</span>
         <span>${escHtml(m.model || "")}</span>
         ${m.routing_reason ? `<span>&middot; ${escHtml(m.routing_reason)}</span>` : ""}
+        <span class="msg-voice-actions">
+          <button type="button" class="voice-mini-btn" data-speak-text="${escHtml(m.content)}" aria-label="Read this message aloud">Listen</button>
+          <button type="button" class="voice-mini-btn" data-speak-hd="${escHtml(m.content)}" aria-label="Play ElevenLabs HD voiceover">HD Voice</button>
+        </span>
       </div>
       <div class="msg-bubble">
         <div class="msg-body">${renderMarkdown(m.content)}</div>
@@ -426,7 +571,7 @@ async function sendPrompt(promptText) {
     $("#btn-send").disabled = false;
     $("#inspector-status").textContent = "Idle — ready";
     $("#composer-status").textContent =
-      "Enter to send · Shift+Enter for new line · Supports Gemini + OpenAI + Anthropic + Local FFmpeg/Dev Tools";
+      "Enter to send · Alt+M Voice Mic · Alt+S Auto-Read Aloud · Esc Stop Speech";
     await Promise.all([refreshSessionsMetadata(), loadTasks(), loadWorkflows(), loadMemory(), loadFiles()]);
   }
 }
@@ -470,6 +615,11 @@ function handleStreamEvent(ev, pendingId) {
       pending.outerHTML = buildMessageHtml(ev.message);
       const stream = $("#chat-stream");
       stream.scrollTop = stream.scrollHeight;
+    }
+    if (state.voiceAutoRead && ev.message?.content) {
+      speakTextBrowser(ev.message.content);
+    } else {
+      announceSR("AGENT # replied.");
     }
   } else if (ev.type === "error") {
     appendTraceCard(null, "agent_error", "ERR", "err", ev.error);
@@ -633,8 +783,33 @@ function bindEvents() {
     state.mode = e.target.value;
   });
 
+  const toggleVoiceAutoRead = () => {
+    state.voiceAutoRead = !state.voiceAutoRead;
+    const btn = $("#btn-voice-toggle");
+    btn.textContent = state.voiceAutoRead ? "Voice: On" : "Voice: Off";
+    btn.setAttribute("aria-pressed", String(state.voiceAutoRead));
+    btn.classList.toggle("btn-voice-active", state.voiceAutoRead);
+    if (!state.voiceAutoRead) stopSpeaking();
+    announceSR(state.voiceAutoRead ? "Auto read aloud enabled." : "Auto read aloud disabled.");
+  };
+
+  $("#btn-voice-toggle").addEventListener("click", toggleVoiceAutoRead);
+  $("#btn-mic").addEventListener("click", toggleVoiceMic);
+
   $("#btn-toggle-inspector").addEventListener("click", () => {
     $(".app-shell").classList.toggle("inspector-collapsed");
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.altKey && e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      toggleVoiceMic();
+    } else if (e.altKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      toggleVoiceAutoRead();
+    } else if (e.key === "Escape") {
+      stopSpeaking();
+    }
   });
 
   $("#btn-clear-trace").addEventListener("click", () => {
@@ -670,6 +845,16 @@ function bindEvents() {
   });
 
   $("#chat-stream").addEventListener("click", (e) => {
+    const speakBtn = e.target.closest("[data-speak-text]");
+    if (speakBtn) {
+      speakTextBrowser(speakBtn.dataset.speakText);
+      return;
+    }
+    const hdBtn = e.target.closest("[data-speak-hd]");
+    if (hdBtn) {
+      speakTextElevenLabs(hdBtn.dataset.speakHd, hdBtn);
+      return;
+    }
     const card = e.target.closest("[data-starter]");
     if (card) sendPrompt(card.dataset.starter);
   });

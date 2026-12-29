@@ -44,54 +44,104 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         output_path: str = "media/voiceover.mp3",
         voice_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        import asyncio
+        import shutil
+        import subprocess
+        import tempfile
+
         clean_text = text.strip()
         if not clean_text:
             return {"ok": False, "error": "Voiceover text cannot be empty."}
 
-        api_key = settings.get_key("ELEVENLABS_API_KEY")
-        if not api_key:
-            return {
-                "ok": False,
-                "error": "ELEVENLABS_API_KEY is not configured. Add it in Settings or .env to generate AI voiceovers.",
-            }
-
-        vid = (voice_id or settings.elevenlabs_voice_id).strip()
         out = settings.resolve_workspace_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
+        api_key = settings.get_key("ELEVENLABS_API_KEY")
+        elevenlabs_note = ""
 
-        url = f"https://api.elevenlabs.io/v1/text-to-speech/{vid}"
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "xi-api-key": api_key,
-            "Accept": "audio/mpeg",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "text": clean_text[:2500],
-            "model_id": "eleven_multilingual_v2",
-            "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
-        }
+        # 1. Try ElevenLabs HD TTS first if configured
+        if api_key:
+            vid = (voice_id or settings.elevenlabs_voice_id).strip()
+            url = f"https://api.elevenlabs.io/v1/text-to-speech/{vid}"
+            payload = {
+                "text": clean_text[:2500],
+                "model_id": "eleven_multilingual_v2",
+                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+            }
+            try:
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    resp = await client.post(
+                        url,
+                        headers={
+                            "xi-api-key": api_key,
+                            "Accept": "audio/mpeg",
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                    )
+                if resp.status_code == 200 and resp.content:
+                    out.write_bytes(resp.content)
+                    rel = _rel(out)
+                    return {
+                        "ok": True,
+                        "engine": "elevenlabs",
+                        "output_path": rel,
+                        "output_url": f"/api/files/raw?path={rel}",
+                        "media_type": "audio",
+                        "size_kb": round(out.stat().st_size / 1024, 1),
+                        "summary": f"Generated ElevenLabs HD voiceover ({round(out.stat().st_size / 1024, 1)} KB) at {rel}.",
+                    }
+                elevenlabs_note = f"ElevenLabs HTTP {resp.status_code}"
+            except Exception as exc:
+                elevenlabs_note = f"ElevenLabs unavailable ({type(exc).__name__})"
+
+        # 2. Automatic zero-error offline TTS fallback (espeak-ng -> FFmpeg MP3)
+        espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not espeak_bin:
+            return {
+                "ok": False,
+                "error": (
+                    f"{elevenlabs_note or 'ELEVENLABS_API_KEY not configured'} and local espeak-ng TTS is not installed."
+                ),
+            }
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            wav_path = Path(tf.name)
 
         try:
-            async with httpx.AsyncClient(timeout=45.0) as client:
-                resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code != 200:
-                return {
-                    "ok": False,
-                    "error": f"ElevenLabs API returned HTTP {resp.status_code}: {resp.text[:300]}",
-                }
-            out.write_bytes(resp.content)
+            def _synth_local() -> None:
+                p1 = subprocess.run(
+                    [espeak_bin, "-s", "162", "-p", "46", "-w", str(wav_path), clean_text[:2500]],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if p1.returncode != 0:
+                    raise RuntimeError(p1.stderr[:300] or "espeak-ng failed")
+                p2 = subprocess.run(
+                    ["ffmpeg", "-y", "-i", str(wav_path), "-codec:a", "libmp3lame", "-qscale:a", "4", str(out)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if p2.returncode != 0:
+                    raise RuntimeError(p2.stderr[-300:] or "ffmpeg mp3 encode failed")
+
+            await asyncio.to_thread(_synth_local)
         except Exception as exc:
-            return {"ok": False, "error": f"ElevenLabs request failed: {exc}"}
+            return {"ok": False, "error": f"Offline voiceover fallback failed: {exc}"}
+        finally:
+            wav_path.unlink(missing_ok=True)
 
         rel = _rel(out)
+        note = f" (fallback after {elevenlabs_note})" if elevenlabs_note else " (offline local TTS)"
         return {
             "ok": True,
+            "engine": "local_espeak_tts",
             "output_path": rel,
             "output_url": f"/api/files/raw?path={rel}",
             "media_type": "audio",
             "size_kb": round(out.stat().st_size / 1024, 1),
-            "summary": f"Generated AI voiceover ({round(out.stat().st_size / 1024, 1)} KB) at {rel}.",
+            "summary": f"Generated voiceover MP3{note} ({round(out.stat().st_size / 1024, 1)} KB) at {rel}.",
         }
 
     def create_script_outline(
