@@ -297,10 +297,227 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
             "summary": f"Created 1280x720 studio thumbnail card at {rel}.",
         }
 
+    async def generate_ai_image(
+        prompt: str,
+        output_path: str = "media/ai_art.png",
+        aspect_ratio: str = "9:16",
+    ) -> Dict[str, Any]:
+        """Generate custom AI artwork/B-roll via Gemini Imagen or OpenAI Images, with stylized local poster fallback."""
+        import asyncio
+        import base64
+
+        clean_prompt = (prompt or "").strip()
+        if not clean_prompt:
+            return {"ok": False, "error": "Image prompt cannot be empty."}
+        out = settings.resolve_write_path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        aspect = aspect_ratio if aspect_ratio in ("9:16", "16:9", "1:1", "4:3", "3:4") else "9:16"
+        cloud_errors: List[str] = []
+
+        # 1. Try Google Gemini Imagen via google-genai SDK
+        gemini_key = settings.get_provider_key("gemini")
+        if gemini_key:
+            try:
+                from google import genai
+                from google.genai import types
+
+                def _call_gemini_img() -> Optional[bytes]:
+                    client = genai.Client(api_key=gemini_key)
+                    resp = client.models.generate_images(
+                        model=settings.gemini_image_model,
+                        prompt=clean_prompt,
+                        config=types.GenerateImagesConfig(
+                            number_of_images=1,
+                            aspect_ratio=aspect,
+                        ),
+                    )
+                    imgs = getattr(resp, "generated_images", None) or []
+                    if imgs and getattr(imgs[0], "image", None) and getattr(imgs[0].image, "image_bytes", None):
+                        return bytes(imgs[0].image.image_bytes)
+                    return None
+
+                img_bytes = await asyncio.to_thread(_call_gemini_img)
+                if img_bytes:
+                    out.write_bytes(img_bytes)
+                    rel = _rel(out)
+                    return {
+                        "ok": True,
+                        "engine": f"gemini:{settings.gemini_image_model}",
+                        "output_path": rel,
+                        "output_url": f"/api/files/raw?path={rel}",
+                        "media_type": "image",
+                        "aspect_ratio": aspect,
+                        "size_kb": round(out.stat().st_size / 1024, 1),
+                        "summary": f"Generated AI artwork via Gemini ({aspect}) at {rel}.",
+                    }
+            except Exception as exc:
+                cloud_errors.append(f"Gemini Imagen: {type(exc).__name__}")
+
+        # 2. Try OpenAI Images API (gpt-image-1)
+        openai_key = settings.get_provider_key("openai")
+        if openai_key:
+            try:
+                from openai import AsyncOpenAI
+
+                size_map = {"9:16": "1024x1536", "16:9": "1536x1024", "1:1": "1024x1024"}
+                client = AsyncOpenAI(api_key=openai_key, timeout=60.0)
+                resp = await client.images.generate(
+                    model="gpt-image-1",
+                    prompt=clean_prompt,
+                    size=size_map.get(aspect, "1024x1024"),
+                )
+                data = getattr(resp, "data", None) or []
+                b64 = getattr(data[0], "b64_json", None) if data else None
+                if b64:
+                    out.write_bytes(base64.b64decode(b64))
+                    rel = _rel(out)
+                    return {
+                        "ok": True,
+                        "engine": "openai:gpt-image-1",
+                        "output_path": rel,
+                        "output_url": f"/api/files/raw?path={rel}",
+                        "media_type": "image",
+                        "aspect_ratio": aspect,
+                        "size_kb": round(out.stat().st_size / 1024, 1),
+                        "summary": f"Generated AI artwork via OpenAI ({aspect}) at {rel}.",
+                    }
+            except Exception as exc:
+                cloud_errors.append(f"OpenAI Images: {type(exc).__name__}")
+
+        # 3. Stylized local studio poster fallback (zero-key offline guarantee)
+        dims = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (900, 900), "4:3": (960, 720), "3:4": (720, 960)}
+        w, h = dims.get(aspect, (720, 1280))
+        img = Image.new("RGB", (w, h), (16, 20, 30))
+        draw = ImageDraw.Draw(img)
+        for y in range(h):
+            r = y / max(1, h - 1)
+            col = (int(16 + 44 * r), int(22 + 18 * r), int(36 + 52 * (1 - r)))
+            draw.line([(0, y), (w, y)], fill=col)
+        draw.rounded_rectangle([36, 36, w - 36, h - 36], radius=28, outline=(245, 158, 11), width=4)
+        f_badge = _load_font(22)
+        f_title = _load_font(44)
+        draw.text((70, 82), "AGENT # STUDIO VISUAL CARD", fill=(245, 158, 11), font=f_badge)
+        wrapped = textwrap.wrap(clean_prompt[:140], width=20)[:6]
+        cy = h // 2 - (len(wrapped) * 58) // 2
+        for line in wrapped:
+            draw.text((70, cy), line, fill=(248, 250, 252), font=f_title)
+            cy += 58
+        img.save(out, "PNG")
+        rel = _rel(out)
+        note = f" (local poster fallback; {'; '.join(cloud_errors)})" if cloud_errors else " (local poster fallback; add GEMINI_API_KEY or OPENAI_API_KEY for cloud AI art)"
+        return {
+            "ok": True,
+            "engine": "local_pillow_poster",
+            "output_path": rel,
+            "output_url": f"/api/files/raw?path={rel}",
+            "media_type": "image",
+            "aspect_ratio": aspect,
+            "size_kb": round(out.stat().st_size / 1024, 1),
+            "summary": f"Generated {w}x{h} visual card at {rel}{note}.",
+        }
+
+    async def generate_ai_video(
+        prompt: str,
+        output_path: str = "media/ai_video.mp4",
+        aspect_ratio: str = "9:16",
+        duration_seconds: int = 8,
+        reference_image_path: Optional[str] = None,
+        model: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Generate cinematic Google Flow-style AI video with native audio via Gemini Video API (gemini-omni-1.2-flash / Veo)."""
+        import asyncio
+        import time as _time
+
+        clean_prompt = (prompt or "").strip()
+        if not clean_prompt:
+            return {"ok": False, "error": "Video prompt cannot be empty."}
+        out = settings.resolve_write_path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+
+        ref_img_path: Optional[Path] = None
+        if reference_image_path:
+            ref_img_path = settings.resolve_workspace_path(reference_image_path)
+            if not ref_img_path.exists() or not ref_img_path.is_file():
+                return {"ok": False, "error": f"Reference image not found: {reference_image_path}"}
+
+        gemini_key = settings.get_provider_key("gemini")
+        if not gemini_key:
+            return {
+                "ok": False,
+                "error": (
+                    "GEMINI_API_KEY is required for Google Flow / Gemini Omni Flash AI video generation. "
+                    "Get a Gemini API key from https://aistudio.google.com/apikey and set GEMINI_API_KEY in .env or API Keys, "
+                    "or use render_meme_reel for free local animated Reels."
+                ),
+            }
+
+        target_model = (model or settings.gemini_video_model or "gemini-omni-1.2-flash").strip()
+        aspect = aspect_ratio if aspect_ratio in ("9:16", "16:9") else "9:16"
+        dur = max(3, min(15, int(duration_seconds or 8)))
+
+        def _call_gemini_video() -> bytes:
+            from google import genai
+            from google.genai import types
+
+            client = genai.Client(api_key=gemini_key)
+            cfg_kwargs: Dict[str, Any] = {
+                "aspect_ratio": aspect,
+                "duration_seconds": dur,
+            }
+            call_kwargs: Dict[str, Any] = {
+                "model": target_model,
+                "prompt": clean_prompt,
+                "config": types.GenerateVideosConfig(**cfg_kwargs),
+            }
+            if ref_img_path is not None:
+                call_kwargs["image"] = types.Image.from_file(location=str(ref_img_path))
+
+            operation = client.models.generate_videos(**call_kwargs)
+            deadline = _time.monotonic() + 240.0
+            while not getattr(operation, "done", False):
+                if _time.monotonic() > deadline:
+                    raise TimeoutError("Gemini AI video generation timed out after 240s.")
+                _time.sleep(5)
+                operation = client.operations.get(operation)
+
+            resp = getattr(operation, "response", None) or getattr(operation, "result", None)
+            vids = getattr(resp, "generated_videos", None) or []
+            if not vids:
+                raise RuntimeError("Gemini video API returned no generated videos.")
+            video_obj = vids[0].video
+            if getattr(video_obj, "video_bytes", None):
+                return bytes(video_obj.video_bytes)
+            downloaded = client.files.download(file=video_obj)
+            if isinstance(downloaded, (bytes, bytearray)):
+                return bytes(downloaded)
+            video_obj.save(str(out))
+            return out.read_bytes()
+
+        try:
+            video_bytes = await asyncio.to_thread(_call_gemini_video)
+            if video_bytes:
+                out.write_bytes(video_bytes)
+        except Exception as exc:
+            return {"ok": False, "error": f"Gemini AI video generation failed ({target_model}): {exc}"}
+
+        rel = _rel(out)
+        return {
+            "ok": True,
+            "engine": f"gemini_video:{target_model}",
+            "output_path": rel,
+            "output_url": f"/api/files/raw?path={rel}",
+            "media_type": "video",
+            "aspect_ratio": aspect,
+            "duration_seconds": dur,
+            "size_kb": round(out.stat().st_size / 1024, 1),
+            "summary": f"Generated {dur}s AI video ({aspect}, {target_model}) at {rel}.",
+        }
+
     registry.register(
         name="generate_voiceover",
-        description="Generate an AI narration voiceover MP3 using ElevenLabs TTS.",
+        description="Generate natural human narration voiceover MP3 (ElevenLabs HD -> Indian/Tamil Neural TTS -> offline fallback).",
         category="content",
+        permission="WRITE",
         parameters={
             "type": "object",
             "properties": {
@@ -316,6 +533,7 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         name="create_script_outline",
         description="Draft and save a structured video or Shorts script outline with title hooks, beats, and editing checklist.",
         category="content",
+        permission="WRITE",
         parameters={
             "type": "object",
             "properties": {
@@ -335,6 +553,7 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         name="generate_srt_captions",
         description="Generate a properly timed .srt subtitle file from an ordered list of caption lines.",
         category="content",
+        permission="WRITE",
         parameters={
             "type": "object",
             "properties": {
@@ -354,6 +573,7 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         name="create_thumbnail_card",
         description="Render a crisp 1280x720 studio thumbnail PNG card using Pillow.",
         category="content",
+        permission="WRITE",
         parameters={
             "type": "object",
             "properties": {
@@ -365,4 +585,39 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
             "required": ["title"],
         },
         handler=create_thumbnail_card,
+    )
+    registry.register(
+        name="generate_ai_image",
+        description="Generate AI artwork, meme scene visuals, or thumbnails via Gemini Imagen / OpenAI Images (with offline poster fallback).",
+        category="content",
+        permission="WRITE",
+        parameters={
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Detailed visual prompt for the image."},
+                "output_path": {"type": "string", "default": "media/ai_art.png"},
+                "aspect_ratio": {"type": "string", "enum": ["9:16", "16:9", "1:1", "4:3", "3:4"], "default": "9:16"},
+            },
+            "required": ["prompt"],
+        },
+        handler=generate_ai_image,
+    )
+    registry.register(
+        name="generate_ai_video",
+        description="Generate cinematic Google Flow-style AI video with native audio via Gemini Video API (gemini-omni-1.2-flash / Veo).",
+        category="media",
+        permission="WRITE",
+        parameters={
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Cinematic scene prompt including motion and audio cues."},
+                "output_path": {"type": "string", "default": "media/ai_video.mp4"},
+                "aspect_ratio": {"type": "string", "enum": ["9:16", "16:9"], "default": "9:16"},
+                "duration_seconds": {"type": "integer", "default": 8},
+                "reference_image_path": {"type": "string", "description": "Optional workspace image path to animate."},
+                "model": {"type": "string", "description": "Optional model override (default gemini-omni-1.2-flash or veo-3.1-generate-001)."},
+            },
+            "required": ["prompt"],
+        },
+        handler=generate_ai_video,
     )

@@ -366,6 +366,8 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
         output_path: str = "media/mixed_audio.mp4",
         audio_volume: float = 0.85,
         replace_original: bool = True,
+        auto_duck: bool = False,
+        normalize_loudness: bool = False,
     ) -> Dict[str, Any]:
         vid = settings.resolve_workspace_path(video_path)
         aud = settings.resolve_workspace_path(audio_path)
@@ -377,18 +379,34 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
         out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         vol = max(0.05, min(float(audio_volume), 2.5))
+        norm_suffix = ",loudnorm=I=-15:TP=-1.5:LRA=9" if normalize_loudness else ""
 
         if replace_original:
             cmd = [
                 "ffmpeg", "-y", "-i", str(vid), "-i", str(aud),
                 "-map", "0:v:0", "-map", "1:a:0",
-                "-af", f"volume={vol}",
+                "-af", f"volume={vol}{norm_suffix}",
+                "-c:v", "copy", "-c:a", "aac", "-shortest", str(out),
+            ]
+        elif auto_duck:
+            fc = (
+                f"[1:a]asplit=2[vo_main][vo_sc];"
+                f"[0:a]volume=0.40[bg_low];"
+                f"[bg_low][vo_sc]sidechaincompress=threshold=0.03:ratio=5:attack=12:release=220[bg_duck];"
+                f"[vo_main]volume={vol}[vgain];"
+                f"[vgain][bg_duck]amix=inputs=2:duration=shortest:normalize=0{norm_suffix}[aout]"
+            )
+            cmd = [
+                "ffmpeg", "-y", "-i", str(vid), "-i", str(aud),
+                "-filter_complex", fc,
+                "-map", "0:v:0", "-map", "[aout]",
                 "-c:v", "copy", "-c:a", "aac", "-shortest", str(out),
             ]
         else:
             cmd = [
                 "ffmpeg", "-y", "-i", str(vid), "-i", str(aud),
-                "-filter_complex", f"[0:a]volume=0.35[a0];[1:a]volume={vol}[a1];[a0][a1]amix=inputs=2:duration=shortest[aout]",
+                "-filter_complex",
+                f"[0:a]volume=0.35[a0];[1:a]volume={vol}[a1];[a0][a1]amix=inputs=2:duration=shortest{norm_suffix}[aout]",
                 "-map", "0:v:0", "-map", "[aout]",
                 "-c:v", "copy", "-c:a", "aac", "-shortest", str(out),
             ]
@@ -403,6 +421,8 @@ def register_media_tools(registry: ToolRegistry, settings: Settings) -> None:
             "output_path": rel,
             "output_url": f"/api/files/raw?path={rel}",
             "media_type": "video",
+            "auto_ducked": bool(auto_duck and not replace_original),
+            "normalized_loudness": bool(normalize_loudness),
             "size_kb": round(out.stat().st_size / 1024, 1),
             "summary": f"Mixed {_rel(aud)} onto {_rel(vid)} -> {rel}.",
         }

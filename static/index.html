@@ -36,6 +36,10 @@
           <span class="nav-icon">&#9654;</span>
           <span>Media &amp; Files</span>
         </button>
+        <button class="nav-btn" id="nav-reel" data-view="reel">
+          <span class="nav-icon">&#10022;</span>
+          <span>Reel Studio</span>
+        </button>
       </nav>
 
       <section class="sidebar-section">
@@ -255,6 +259,81 @@
               </div>
             </div>
             <div id="media-gallery" class="media-gallery"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Visual Reel Timeline & Google Flow-Style AI Video Studio -->
+      <section class="view-panel" id="view-reel">
+        <div class="workspace-scroll">
+          <article class="surface-block">
+            <div class="block-header">
+              <div>
+                <h2>Visual Reel Timeline Studio</h2>
+                <p class="muted">Build multi-scene animated Reels/Shorts with Tamil/English meme headers, word-pop captions, natural voiceover, and auto-ducked royalty-free beats.</p>
+              </div>
+              <div class="block-actions">
+                <button type="button" class="btn-secondary" id="btn-add-scene">+ Add Scene</button>
+                <button type="button" class="btn-primary" id="btn-render-reel">Render Animated Reel</button>
+              </div>
+            </div>
+
+            <div class="reel-settings-row">
+              <label class="reel-setting">
+                <span>Export Preset</span>
+                <select id="reel-preset-select" class="select-compact">
+                  <option value="youtube_shorts">YouTube Shorts (9:16, &lt;60s)</option>
+                  <option value="instagram_reels" selected>Instagram Reels (9:16)</option>
+                  <option value="youtube_landscape">YouTube HD (16:9)</option>
+                  <option value="linkedin_square">LinkedIn Square (1:1)</option>
+                </select>
+              </label>
+              <label class="reel-setting">
+                <span>Auto-Ducked Beat</span>
+                <select id="reel-beat-select" class="select-compact">
+                  <option value="kuthu" selected>Kuthu Groove (126 BPM)</option>
+                  <option value="lofi">Lo-Fi Chill (84 BPM)</option>
+                  <option value="tech">Tech Synthwave (118 BPM)</option>
+                  <option value="trap">Hype Trap (136 BPM)</option>
+                  <option value="none">No Music</option>
+                </select>
+              </label>
+              <label class="toggle-chip">
+                <input type="checkbox" id="reel-narrate-toggle" checked />
+                <span>AI Voiceover</span>
+              </label>
+            </div>
+
+            <div id="reel-scenes-list" class="reel-scenes-list"></div>
+            <div id="reel-render-status" class="muted" style="margin-top: 10px;"></div>
+            <div id="reel-preview-box" class="hidden" style="margin-top: 12px;">
+              <video id="reel-preview-video" controls style="max-height: 440px; border-radius: 10px; background: #000;"></video>
+            </div>
+          </article>
+
+          <article class="surface-block" style="margin-top: 16px;">
+            <div class="block-header">
+              <div>
+                <h2>AI Cinematic Video (Google Flow / Gemini Omni Flash)</h2>
+                <p class="muted">Generate native-audio cinematic AI video clips from text or a reference image using your <code>GEMINI_API_KEY</code> (<code>gemini-omni-1.2-flash</code> / Veo).</p>
+              </div>
+            </div>
+            <form id="ai-video-form" class="reel-ai-form">
+              <textarea id="ai-video-prompt" class="text-input" rows="2" placeholder="Describe your cinematic scene, camera motion, lighting, and sound cues..." required></textarea>
+              <div class="reel-settings-row">
+                <select id="ai-video-aspect" class="select-compact">
+                  <option value="9:16" selected>9:16 Portrait</option>
+                  <option value="16:9">16:9 Landscape</option>
+                </select>
+                <input type="number" id="ai-video-duration" class="text-input" value="8" min="3" max="15" style="width: 90px;" title="Duration in seconds (3-15s)" />
+                <input type="text" id="ai-video-ref" class="text-input" placeholder="Optional reference image (e.g. media/ai_art.png)" />
+                <button type="submit" class="btn-primary" id="btn-gen-ai-video">Generate AI Video</button>
+              </div>
+            </form>
+            <div id="ai-video-status" class="muted" style="margin-top: 8px;"></div>
+            <div id="ai-video-preview-box" class="hidden" style="margin-top: 10px;">
+              <video id="ai-video-preview" controls style="max-height: 420px; border-radius: 10px; background: #000;"></video>
+            </div>
           </article>
         </div>
       </section>

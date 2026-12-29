@@ -111,9 +111,21 @@ class Settings:
             os.environ.get("FORGEPILOT_ALLOWED_HOSTS", "127.0.0.1,localhost,[::1]")
         )
     )
-    max_upload_bytes: int = 100 * 1024 * 1024
+    max_upload_bytes: int = field(
+        default_factory=lambda: max(
+            1, int(os.environ.get("FORGEPILOT_MAX_UPLOAD_MB", "100") or "100")
+        )
+        * 1024
+        * 1024
+    )
     gemini_model: str = field(
         default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-helium")
+    )
+    gemini_video_model: str = field(
+        default_factory=lambda: os.environ.get("GEMINI_VIDEO_MODEL", "gemini-omni-1.2-flash")
+    )
+    gemini_image_model: str = field(
+        default_factory=lambda: os.environ.get("GEMINI_IMAGE_MODEL", "imagen-4.0-generate-001")
     )
     openai_model: str = field(
         default_factory=lambda: os.environ.get("OPENAI_MODEL", "gpt-6.2-sol")
@@ -132,6 +144,9 @@ class Settings:
     )
     elevenlabs_voice_id: str = field(
         default_factory=lambda: os.environ.get("ELEVENLABS_VOICE_ID", "JBFqnCBsd6RMkjVDRZzb")
+    )
+    local_voice_clone_url: str = field(
+        default_factory=lambda: os.environ.get("FORGEPILOT_LOCAL_VOICE_CLONE_URL", "").strip()
     )
     model_tiers: Dict[str, Dict[str, str]] = field(
         default_factory=lambda: {k: dict(v) for k, v in DEFAULT_MODEL_TIERS.items()}
