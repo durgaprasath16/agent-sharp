@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from app.agent import ForgePilotAgent
 from app.checkpoints import CheckpointManager
 from app.config import BASE_DIR, Settings, settings as default_settings
+from app.jobs import JobManager
 from app.llm.router import TriCoreRouter
 from app.llm.usage import format_usage_line
 from app.mcp_client import MCPManager
@@ -216,6 +217,30 @@ class GenVideoReq(BaseModel):
     model: Optional[str] = None
 
 
+class PublishKitReq(BaseModel):
+    video_path: str = Field(..., min_length=1, max_length=300)
+    title: str = Field(..., min_length=1, max_length=120)
+    caption: str = ""
+    platform: str = "youtube_shorts"
+    hashtags: Optional[List[str]] = None
+    output_dir: str = "media/publish_kits"
+    reencode_compliant: bool = False
+
+
+class PublishYouTubeReq(BaseModel):
+    video_path: str = Field(..., min_length=1, max_length=300)
+    title: str = Field(..., min_length=1, max_length=120)
+    description: str = ""
+    tags: Optional[List[str]] = None
+    privacy_status: str = "private"
+
+
+class PublishInstagramReq(BaseModel):
+    video_url: str = Field(..., min_length=8, max_length=1000)
+    caption: str = ""
+    share_to_feed: bool = True
+
+
 def create_app(
     app_settings: Optional[Settings] = None,
     *,
@@ -240,6 +265,7 @@ def create_app(
         checkpoint_root=cfg.db_path.parent / "checkpoints",
     )
     mcp_manager = MCPManager(cfg.mcp_servers)
+    job_manager = JobManager()
 
     router = TriCoreRouter()
     agent = ForgePilotAgent(
@@ -838,15 +864,58 @@ def create_app(
 
     @app.get("/api/studio/presets")
     def get_studio_presets() -> Dict[str, Any]:
+        from app.tools.publish_tools import PLATFORM_SPECS
         from app.tools.reel_studio_tools import BEAT_STYLES, EXPORT_PRESETS
 
         return {
             "export_presets": EXPORT_PRESETS,
             "beat_styles": BEAT_STYLES,
+            "publish_platforms": PLATFORM_SPECS,
             "gemini_video_model": cfg.gemini_video_model,
             "gemini_image_model": cfg.gemini_image_model,
             "max_upload_mb": cfg.max_upload_bytes // (1024 * 1024),
+            "local_voice_clone_configured": bool((cfg.local_voice_clone_url or "").strip()),
         }
+
+    # ---------- Async Background Jobs (Live Progress & Cancellation) ----------
+
+    @app.get("/api/jobs")
+    def list_background_jobs(limit: int = Query(default=25, ge=1, le=100)) -> Dict[str, Any]:
+        return {"jobs": job_manager.list_jobs(limit=limit)}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_background_job(job_id: str) -> Dict[str, Any]:
+        rec = job_manager.get_job(job_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return {"job": rec.to_dict()}
+
+    @app.get("/api/jobs/{job_id}/stream")
+    async def stream_background_job(job_id: str) -> StreamingResponse:
+        rec = job_manager.get_job(job_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Job not found")
+
+        async def _sse():
+            async for snap in job_manager.stream_job(job_id):
+                yield f"data: {json.dumps(snap, default=str)}\n\n"
+
+        return StreamingResponse(
+            _sse(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_background_job(job_id: str) -> Dict[str, Any]:
+        rec = job_manager.cancel_job(job_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return {"ok": True, "job": rec.to_dict()}
 
     @app.post("/api/studio/render-reel")
     async def studio_render_reel(req: RenderReelReq) -> Dict[str, Any]:
@@ -865,6 +934,32 @@ def create_app(
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Reel render failed"))
         return res
+
+    @app.post("/api/studio/render-reel-async", status_code=202)
+    async def studio_render_reel_async(req: RenderReelReq) -> Dict[str, Any]:
+        async def _run(update_progress):
+            update_progress(15, f"Preparing {len(req.scenes)} scene(s) & voiceover...")
+            res = await registry.execute(
+                "render_meme_reel",
+                {
+                    "scenes": req.scenes,
+                    "output_path": req.output_path,
+                    "preset": req.preset,
+                    "bg_music_style": req.bg_music_style,
+                    "bg_music_path": req.bg_music_path,
+                    "narrate": req.narrate,
+                    "fps": req.fps,
+                },
+            )
+            update_progress(95, "Finalizing MP4 & captions...")
+            return res
+
+        rec = job_manager.submit(
+            kind="render_reel",
+            title=f"Render Reel ({req.preset}, {len(req.scenes)} scenes)",
+            factory=_run,
+        )
+        return {"ok": True, "job": rec.to_dict()}
 
     @app.post("/api/studio/generate-image")
     async def studio_generate_image(req: GenImageReq) -> Dict[str, Any]:
@@ -895,6 +990,105 @@ def create_app(
         )
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "AI video generation failed"))
+        return res
+
+    @app.post("/api/studio/generate-video-async", status_code=202)
+    async def studio_generate_video_async(req: GenVideoReq) -> Dict[str, Any]:
+        async def _run(update_progress):
+            update_progress(15, "Calling Gemini Video API (Google Flow / Omni Flash)...")
+            res = await registry.execute(
+                "generate_ai_video",
+                {
+                    "prompt": req.prompt,
+                    "output_path": req.output_path,
+                    "aspect_ratio": req.aspect_ratio,
+                    "duration_seconds": req.duration_seconds,
+                    "reference_image_path": req.reference_image_path,
+                    "model": req.model,
+                },
+            )
+            update_progress(95, "Saving generated video...")
+            return res
+
+        rec = job_manager.submit(
+            kind="generate_video",
+            title=f"AI Video ({req.aspect_ratio}, {req.duration_seconds}s)",
+            factory=_run,
+        )
+        return {"ok": True, "job": rec.to_dict()}
+
+    @app.post("/api/studio/publish-kit")
+    async def studio_publish_kit(req: PublishKitReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "prepare_social_publish_kit",
+            {
+                "video_path": req.video_path,
+                "title": req.title,
+                "caption": req.caption,
+                "platform": req.platform,
+                "hashtags": req.hashtags,
+                "output_dir": req.output_dir,
+                "reencode_compliant": req.reencode_compliant,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Publish kit preparation failed"))
+        return res
+
+    @app.post("/api/studio/publish-kit-async", status_code=202)
+    async def studio_publish_kit_async(req: PublishKitReq) -> Dict[str, Any]:
+        async def _run(update_progress):
+            update_progress(20, f"Validating & exporting {req.platform} kit...")
+            res = await registry.execute(
+                "prepare_social_publish_kit",
+                {
+                    "video_path": req.video_path,
+                    "title": req.title,
+                    "caption": req.caption,
+                    "platform": req.platform,
+                    "hashtags": req.hashtags,
+                    "output_dir": req.output_dir,
+                    "reencode_compliant": req.reencode_compliant,
+                },
+            )
+            update_progress(95, "Writing publish metadata & thumbnail...")
+            return res
+
+        rec = job_manager.submit(
+            kind="publish_kit",
+            title=f"Export Kit ({req.platform}): {req.title[:40]}",
+            factory=_run,
+        )
+        return {"ok": True, "job": rec.to_dict()}
+
+    @app.post("/api/studio/publish-youtube")
+    async def studio_publish_youtube(req: PublishYouTubeReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "publish_youtube_short",
+            {
+                "video_path": req.video_path,
+                "title": req.title,
+                "description": req.description,
+                "tags": req.tags,
+                "privacy_status": req.privacy_status,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "YouTube publish failed"))
+        return res
+
+    @app.post("/api/studio/publish-instagram")
+    async def studio_publish_instagram(req: PublishInstagramReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "publish_instagram_reel",
+            {
+                "video_url": req.video_url,
+                "caption": req.caption,
+                "share_to_feed": req.share_to_feed,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Instagram publish failed"))
         return res
 
     # ---------- Tasks, Memory, Workflows ----------

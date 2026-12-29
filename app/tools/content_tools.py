@@ -43,8 +43,11 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         text: str,
         output_path: str = "media/voiceover.mp3",
         voice_id: Optional[str] = None,
+        expression_style: Optional[str] = None,
+        voice_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         import asyncio
+        import base64
         import shutil
         import subprocess
         import tempfile
@@ -56,7 +59,143 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         out = settings.resolve_write_path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         api_key = settings.get_key("ELEVENLABS_API_KEY")
+        gemini_key = settings.get_key("GEMINI_API_KEY")
         elevenlabs_note = ""
+
+        # 0. Try free self-hosted local voice-clone server (e.g. Docker XTTS-v2) if configured
+        local_clone_url = (settings.local_voice_clone_url or "").strip().rstrip("/")
+        if local_clone_url:
+            samples_dir = settings.workspace_dir / "media" / "voice_samples"
+            speaker_file: Optional[Path] = None
+            if samples_dir.exists() and samples_dir.is_dir():
+                wavs = sorted(
+                    (p for p in samples_dir.iterdir() if p.is_file() and p.suffix.lower() in (".wav", ".mp3")),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if wavs:
+                    speaker_file = wavs[0]
+            if speaker_file is not None:
+                has_tamil = any("\u0b80" <= ch <= "\u0bff" for ch in clean_text)
+                try:
+                    async with httpx.AsyncClient(timeout=60.0) as client:
+                        resp = await client.post(
+                            f"{local_clone_url}/tts_to_audio",
+                            json={
+                                "text": clean_text[:2500],
+                                "speaker_wav": speaker_file.name,
+                                "language": "ta" if has_tamil else "en",
+                            },
+                        )
+                    if resp.status_code == 200 and resp.content and len(resp.content) > 200:
+                        out.write_bytes(resp.content)
+                        rel = _rel(out)
+                        return {
+                            "ok": True,
+                            "engine": "local_xtts_clone",
+                            "speaker_sample": speaker_file.name,
+                            "output_path": rel,
+                            "output_url": f"/api/files/raw?path={rel}",
+                            "media_type": "audio",
+                            "size_kb": round(out.stat().st_size / 1024, 1),
+                            "summary": (
+                                f"Generated free local cloned voiceover using '{speaker_file.name}' "
+                                f"({round(out.stat().st_size / 1024, 1)} KB) at {rel}."
+                            ),
+                        }
+                except Exception:
+                    pass
+
+        # 0.5. Try Gemini 3.8 Flash TTS (expressive human acting, inline vocal tags, regional accents)
+        if gemini_key:
+            tts_model = (settings.gemini_tts_model or "gemini-3.8-flash-tts").strip()
+            g_voice = (voice_name or settings.gemini_tts_voice or "Puck").strip()
+            style_dir = (
+                expression_style
+                or "Speak like a warm, expressive, charismatic human creator with natural rhythm, subtle emotional inflection, and conversational pauses."
+            ).strip()
+            part: Dict[str, Any] = {
+                "text": clean_text[:2500],
+                "speech_metadata": {"style": style_dir},
+            }
+            payload_g = {
+                "contents": [{"role": "user", "parts": [part]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {"voiceName": g_voice}
+                        }
+                    },
+                },
+            }
+            g_url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent"
+            try:
+                async with httpx.AsyncClient(timeout=60.0) as client:
+                    g_resp = await client.post(
+                        g_url,
+                        headers={
+                            "x-goog-api-key": gemini_key,
+                            "Content-Type": "application/json",
+                        },
+                        json=payload_g,
+                    )
+                if g_resp.status_code == 200:
+                    data = g_resp.json()
+                    cand_parts = (
+                        data.get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [])
+                    )
+                    audio_b64 = ""
+                    audio_mime = "audio/pcm;rate=24000"
+                    for p_item in cand_parts:
+                        inline = p_item.get("inlineData") or p_item.get("inline_data") or {}
+                        if inline.get("data"):
+                            audio_b64 = str(inline["data"])
+                            audio_mime = str(inline.get("mimeType") or inline.get("mime_type") or audio_mime)
+                            break
+                    if audio_b64:
+                        raw_bytes = base64.b64decode(audio_b64)
+                        is_pcm = "pcm" in audio_mime.lower() or "l16" in audio_mime.lower()
+                        if shutil.which("ffmpeg"):
+                            with tempfile.NamedTemporaryFile(suffix=".pcm" if is_pcm else ".audio", delete=False) as tf:
+                                tf.write(raw_bytes)
+                                tmp_in = Path(tf.name)
+                            try:
+                                in_args = ["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(tmp_in)] if is_pcm else ["-i", str(tmp_in)]
+                                # Trim trailing 60ms boundary pop & apply subtle studio warmth EQ
+                                af = "areverse,atrim=start=0.06,afade=t=in:d=0.025,areverse,highpass=f=80,equalizer=f=180:width_type=o:width=1.2:g=2.0"
+                                enc_args = ["-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2"] if out.suffix.lower() == ".wav" else ["-codec:a", "libmp3lame", "-qscale:a", "2"]
+                                proc = await asyncio.to_thread(
+                                    subprocess.run,
+                                    ["ffmpeg", "-y", *in_args, "-af", af, *enc_args, str(out)],
+                                    capture_output=True,
+                                    timeout=45,
+                                )
+                                if proc.returncode != 0 or not out.exists() or out.stat().st_size < 200:
+                                    out.write_bytes(raw_bytes)
+                            finally:
+                                tmp_in.unlink(missing_ok=True)
+                        else:
+                            out.write_bytes(raw_bytes)
+                        rel = _rel(out)
+                        return {
+                            "ok": True,
+                            "engine": f"gemini_tts:{tts_model}",
+                            "voice_name": g_voice,
+                            "expression_style": style_dir,
+                            "output_path": rel,
+                            "output_url": f"/api/files/raw?path={rel}",
+                            "media_type": "audio",
+                            "size_kb": round(out.stat().st_size / 1024, 1),
+                            "summary": (
+                                f"Generated expressive Gemini human voiceover ({tts_model}, voice={g_voice}) "
+                                f"({round(out.stat().st_size / 1024, 1)} KB) at {rel}."
+                            ),
+                        }
+            except Exception:
+                pass
 
         # 1. Try ElevenLabs HD TTS first if configured
         if api_key:
@@ -515,15 +654,29 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
 
     registry.register(
         name="generate_voiceover",
-        description="Generate natural human narration voiceover MP3 (ElevenLabs HD -> Indian/Tamil Neural TTS -> offline fallback).",
+        description=(
+            "Generate expressive human narration voiceover "
+            "(Local XTTS clone -> Gemini 3.8 Flash TTS with acting styles -> ElevenLabs HD -> Indian/Tamil Neural TTS -> offline fallback)."
+        ),
         category="content",
         permission="WRITE",
         parameters={
             "type": "object",
             "properties": {
-                "text": {"type": "string", "description": "Spoken narration script text."},
-                "output_path": {"type": "string", "description": "Output MP3 path (default media/voiceover.mp3)."},
+                "text": {
+                    "type": "string",
+                    "description": "Spoken narration script text (supports Gemini inline tags like <laugh>, <sigh>, <short pause>).",
+                },
+                "output_path": {"type": "string", "description": "Output MP3/WAV path (default media/voiceover.mp3)."},
                 "voice_id": {"type": "string", "description": "Optional ElevenLabs voice ID override."},
+                "expression_style": {
+                    "type": "string",
+                    "description": "Optional human acting direction for Gemini 3.8 Flash TTS (e.g. 'Excited Chennai creator, energetic and funny').",
+                },
+                "voice_name": {
+                    "type": "string",
+                    "description": "Optional Gemini 3.8 Flash TTS voice name (e.g. Puck, Kore, Charon, Veda).",
+                },
             },
             "required": ["text"],
         },

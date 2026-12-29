@@ -311,6 +311,21 @@
             </div>
           </article>
 
+          <article class="surface-block" id="studio-jobs-panel" style="margin-top: 16px;">
+            <div class="block-header">
+              <div>
+                <h2>Live Background Render &amp; Video Jobs</h2>
+                <p class="muted">Long FFmpeg reel renders, Google Flow AI videos, and export kits run asynchronously with real-time progress and cancel controls.</p>
+              </div>
+              <div class="block-actions">
+                <button type="button" class="btn-secondary" id="btn-refresh-jobs">Refresh Jobs</button>
+              </div>
+            </div>
+            <div id="studio-jobs-list" class="studio-jobs-list">
+              <div class="muted">No active background jobs yet. Start a Reel render or AI Video above.</div>
+            </div>
+          </article>
+
           <article class="surface-block" style="margin-top: 16px;">
             <div class="block-header">
               <div>
@@ -334,6 +349,44 @@
             <div id="ai-video-preview-box" class="hidden" style="margin-top: 10px;">
               <video id="ai-video-preview" controls style="max-height: 420px; border-radius: 10px; background: #000;"></video>
             </div>
+          </article>
+
+          <article class="surface-block" style="margin-top: 16px;">
+            <div class="block-header">
+              <div>
+                <h2>One-Click YouTube Shorts &amp; Instagram Reels Export / Publish</h2>
+                <p class="muted">Validate compliance, extract cover thumbnails, export H.264+AAC faststart kits, or publish directly via official YouTube Data API v3 / Instagram Graph API.</p>
+              </div>
+            </div>
+            <form id="social-publish-form" class="reel-ai-form">
+              <div class="scene-card-grid">
+                <input type="text" id="pub-video-path" class="text-input" placeholder="Workspace video path (e.g. media/studio_reel.mp4)" required />
+                <input type="text" id="pub-title" class="text-input" placeholder="Short viral title (max 100 chars)" required />
+                <select id="pub-platform" class="select-compact">
+                  <option value="youtube_shorts" selected>YouTube Shorts (9:16, &lt;60s)</option>
+                  <option value="instagram_reels">Instagram Reels (9:16, &lt;90s)</option>
+                  <option value="youtube_landscape">YouTube HD (16:9)</option>
+                </select>
+                <select id="pub-privacy" class="select-compact">
+                  <option value="private" selected>Privacy: Private (Safe)</option>
+                  <option value="unlisted">Privacy: Unlisted</option>
+                  <option value="public">Privacy: Public</option>
+                </select>
+              </div>
+              <textarea id="pub-caption" class="text-input" rows="2" placeholder="Hook caption &amp; hashtags (e.g. Built with AGENT # Studio! #Shorts #AI #TamilTech)"></textarea>
+              <div class="reel-settings-row">
+                <label class="toggle-chip">
+                  <input type="checkbox" id="pub-reencode" />
+                  <span>Auto-crop &amp; Re-encode H.264+AAC</span>
+                </label>
+                <input type="url" id="pub-ig-url" class="text-input" placeholder="Public HTTPS video URL (only needed for direct Instagram API publish)" />
+                <button type="submit" class="btn-primary" id="btn-prep-kit">Prepare Export Kit</button>
+                <button type="button" class="btn-secondary" id="btn-publish-yt">Publish YouTube Short</button>
+                <button type="button" class="btn-secondary" id="btn-publish-ig">Publish Instagram Reel</button>
+              </div>
+            </form>
+            <div id="pub-status" class="muted" style="margin-top: 8px;"></div>
+            <div id="pub-kit-result" class="workflow-output hidden" style="margin-top: 10px;"></div>
           </article>
         </div>
       </section>
