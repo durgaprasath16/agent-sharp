@@ -58,6 +58,50 @@ def register_content_tools(registry: ToolRegistry, settings: Settings) -> None:
         api_key = settings.get_key("ELEVENLABS_API_KEY")
         elevenlabs_note = ""
 
+        # 0. Try free self-hosted local voice-clone server (e.g. Docker XTTS-v2) if configured
+        local_clone_url = (settings.local_voice_clone_url or "").strip().rstrip("/")
+        if local_clone_url:
+            samples_dir = settings.workspace_dir / "media" / "voice_samples"
+            speaker_file: Optional[Path] = None
+            if samples_dir.exists() and samples_dir.is_dir():
+                wavs = sorted(
+                    (p for p in samples_dir.iterdir() if p.is_file() and p.suffix.lower() in (".wav", ".mp3")),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if wavs:
+                    speaker_file = wavs[0]
+            if speaker_file is not None:
+                has_tamil = any("\u0b80" <= ch <= "\u0bff" for ch in clean_text)
+                try:
+                    async with httpx.AsyncClient(timeout=60.0) as client:
+                        resp = await client.post(
+                            f"{local_clone_url}/tts_to_audio",
+                            json={
+                                "text": clean_text[:2500],
+                                "speaker_wav": speaker_file.name,
+                                "language": "ta" if has_tamil else "en",
+                            },
+                        )
+                    if resp.status_code == 200 and resp.content and len(resp.content) > 200:
+                        out.write_bytes(resp.content)
+                        rel = _rel(out)
+                        return {
+                            "ok": True,
+                            "engine": "local_xtts_clone",
+                            "speaker_sample": speaker_file.name,
+                            "output_path": rel,
+                            "output_url": f"/api/files/raw?path={rel}",
+                            "media_type": "audio",
+                            "size_kb": round(out.stat().st_size / 1024, 1),
+                            "summary": (
+                                f"Generated free local cloned voiceover using '{speaker_file.name}' "
+                                f"({round(out.stat().st_size / 1024, 1)} KB) at {rel}."
+                            ),
+                        }
+                except Exception:
+                    pass
+
         # 1. Try ElevenLabs HD TTS first if configured
         if api_key:
             vid = (voice_id or settings.elevenlabs_voice_id).strip()

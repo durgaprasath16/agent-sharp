@@ -1,0 +1,64 @@
+# AGENT # Studio — Local Docker Compose + Optional Free Local Voice Cloning (XTTS-v2)
+#
+# Usage:
+#   Standard studio only:
+#     docker compose up --build
+#
+#   Studio + Free Local CPU Voice Cloning (XTTS-v2):
+#     docker compose --profile voice-clone-cpu up --build
+#
+#   Studio + Free Local NVIDIA GPU Voice Cloning (XTTS-v2):
+#     docker compose --profile voice-clone-gpu up --build
+
+services:
+  agent-sharp:
+    build: .
+    container_name: agent-sharp-studio
+    ports:
+      - "127.0.0.1:${FORGEPILOT_PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      FORGEPILOT_HOST: "0.0.0.0"
+      FORGEPILOT_PORT: "8000"
+      FORGEPILOT_ALLOWED_HOSTS: "${FORGEPILOT_ALLOWED_HOSTS:-127.0.0.1,localhost,[::1]}"
+      FORGEPILOT_ENABLE_SHELL: "${FORGEPILOT_ENABLE_SHELL:-false}"
+      FORGEPILOT_LOCAL_VOICE_CLONE_URL: "${FORGEPILOT_LOCAL_VOICE_CLONE_URL:-}"
+    volumes:
+      - ./workspace:/app/workspace
+      - ./data:/app/data
+    restart: unless-stopped
+
+  xtts-voice-clone-cpu:
+    image: ghcr.io/coqui-ai/xtts-streaming-server:latest
+    container_name: agent-sharp-xtts-cpu
+    profiles: ["voice-clone-cpu"]
+    ports:
+      - "127.0.0.1:8020:80"
+    environment:
+      COQUI_TOS_AGREED: "1"
+      DEVICE: "cpu"
+    volumes:
+      - ./workspace/media/voice_samples:/app/speakers:ro
+    restart: unless-stopped
+
+  xtts-voice-clone-gpu:
+    image: ghcr.io/coqui-ai/xtts-streaming-server:latest
+    container_name: agent-sharp-xtts-gpu
+    profiles: ["voice-clone-gpu"]
+    ports:
+      - "127.0.0.1:8020:80"
+    environment:
+      COQUI_TOS_AGREED: "1"
+      DEVICE: "cuda"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ./workspace/media/voice_samples:/app/speakers:ro
+    restart: unless-stopped

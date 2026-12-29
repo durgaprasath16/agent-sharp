@@ -1600,13 +1600,105 @@ function bindEvents() {
     renderReelScenesList();
   });
 
+  // ---------- Live Background Jobs & Async Studio Progress ----------
+  let jobPollTimer = null;
+
+  function renderStudioJobs(jobs) {
+    const box = $("#studio-jobs-list");
+    if (!box) return;
+    if (!jobs || !jobs.length) {
+      box.innerHTML = `<div class="muted">No active background jobs yet. Start a Reel render or AI Video above.</div>`;
+      return;
+    }
+    box.innerHTML = jobs
+      .map((j) => {
+        const isLive = j.status === "queued" || j.status === "running";
+        const pillCls =
+          j.status === "completed" ? "ok" : j.status === "failed" || j.status === "cancelled" ? "err" : "running";
+        const fillCls = j.status === "failed" || j.status === "cancelled" ? j.status : "";
+        const outUrl = j.result?.output_url || j.result?.video_url || "";
+        const outPath = j.result?.output_path || j.result?.video_path || "";
+        return `
+          <div class="job-card" data-job-id="${escHtml(j.job_id)}">
+            <div class="job-card-head">
+              <div>
+                <strong>${escHtml(j.title)}</strong>
+                <span class="muted" style="margin-left: 8px; font-size: 12px;">${escHtml(j.stage)} (${j.progress}%)</span>
+              </div>
+              <div class="approval-actions">
+                <span class="trace-pill ${pillCls}">${escHtml(j.status.toUpperCase())}</span>
+                ${isLive ? `<button type="button" class="toolbar-btn" data-cancel-job="${escHtml(j.job_id)}">Cancel</button>` : ""}
+                ${outPath ? `<button type="button" class="toolbar-btn" data-use-for-pub="${escHtml(outPath)}">Send to Publish</button>` : ""}
+              </div>
+            </div>
+            <div class="job-progress-track">
+              <div class="job-progress-fill ${fillCls}" style="width: ${Math.max(4, Number(j.progress || 0))}%;"></div>
+            </div>
+            ${j.error ? `<div class="muted" style="color: var(--accent-red); font-size: 12px;">${escHtml(j.error)}</div>` : ""}
+            ${outUrl && j.status === "completed" ? `<div class="muted" style="font-size: 12px;">Output: <code>${escHtml(outPath)}</code></div>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function refreshStudioJobs() {
+    try {
+      const data = await api("/api/jobs");
+      renderStudioJobs(data.jobs || []);
+      return data.jobs || [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function watchJobUntilDone(jobId, onProgress, onComplete) {
+    if (jobPollTimer) clearInterval(jobPollTimer);
+    const poll = async () => {
+      try {
+        const res = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+        const job = res.job;
+        await refreshStudioJobs();
+        if (onProgress && job) onProgress(job);
+        if (job && ["completed", "failed", "cancelled"].includes(job.status)) {
+          clearInterval(jobPollTimer);
+          jobPollTimer = null;
+          if (onComplete) await onComplete(job);
+        }
+      } catch (err) {
+        clearInterval(jobPollTimer);
+        jobPollTimer = null;
+        if (onComplete) await onComplete({ status: "failed", error: err.message });
+      }
+    };
+    await poll();
+    if (!jobPollTimer) {
+      jobPollTimer = setInterval(poll, 1000);
+    }
+  }
+
+  $("#btn-refresh-jobs")?.addEventListener("click", refreshStudioJobs);
+  $("#studio-jobs-list")?.addEventListener("click", async (e) => {
+    const cancelBtn = e.target.closest("[data-cancel-job]");
+    if (cancelBtn) {
+      await api(`/api/jobs/${encodeURIComponent(cancelBtn.dataset.cancelJob)}/cancel`, { method: "POST" });
+      await refreshStudioJobs();
+      return;
+    }
+    const pubBtn = e.target.closest("[data-use-for-pub]");
+    if (pubBtn && $("#pub-video-path")) {
+      $("#pub-video-path").value = pubBtn.dataset.useForPub;
+      $("#pub-status").textContent = `Loaded ${pubBtn.dataset.useForPub} into Publish panel.`;
+    }
+  });
+
   $("#btn-render-reel")?.addEventListener("click", async () => {
     const btn = $("#btn-render-reel");
     const status = $("#reel-render-status");
     btn.disabled = true;
-    status.textContent = "Rendering animated Reel with captions, voiceover & auto-ducked beat...";
+    status.textContent = "Submitting background Reel render job...";
     try {
-      const res = await api("/api/studio/render-reel", {
+      const submitted = await api("/api/studio/render-reel-async", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1617,16 +1709,32 @@ function bindEvents() {
           narrate: Boolean($("#reel-narrate-toggle")?.checked),
         }),
       });
-      status.textContent = res.summary || `Rendered ${res.output_path}`;
-      const videoEl = $("#reel-preview-video");
-      if (videoEl && res.output_url) {
-        videoEl.src = `${res.output_url}&t=${Date.now()}`;
-        $("#reel-preview-box")?.classList.remove("hidden");
-      }
-      await loadFiles();
+      const jobId = submitted.job?.job_id;
+      await watchJobUntilDone(
+        jobId,
+        (j) => {
+          status.textContent = `Job ${j.job_id}: ${j.stage} (${j.progress}%)`;
+        },
+        async (j) => {
+          btn.disabled = false;
+          if (j.status === "completed" && j.result) {
+            status.textContent = j.result.summary || `Rendered ${j.result.output_path}`;
+            const videoEl = $("#reel-preview-video");
+            if (videoEl && j.result.output_url) {
+              videoEl.src = `${j.result.output_url}&t=${Date.now()}`;
+              $("#reel-preview-box")?.classList.remove("hidden");
+            }
+            if ($("#pub-video-path") && j.result.output_path) {
+              $("#pub-video-path").value = j.result.output_path;
+            }
+            await loadFiles();
+          } else {
+            status.textContent = `Render ${j.status}: ${j.error || "stopped"}`;
+          }
+        }
+      );
     } catch (err) {
       status.textContent = `Render failed: ${err.message}`;
-    } finally {
       btn.disabled = false;
     }
   });
@@ -1636,9 +1744,9 @@ function bindEvents() {
     const btn = $("#btn-gen-ai-video");
     const status = $("#ai-video-status");
     btn.disabled = true;
-    status.textContent = "Generating AI video via Gemini Video API (Google Flow / Gemini Omni Flash)...";
+    status.textContent = "Submitting background AI Video job (Google Flow / Gemini Omni Flash)...";
     try {
-      const res = await api("/api/studio/generate-video", {
+      const submitted = await api("/api/studio/generate-video-async", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1649,17 +1757,115 @@ function bindEvents() {
           reference_image_path: $("#ai-video-ref").value.trim() || undefined,
         }),
       });
-      status.textContent = res.summary || `Generated ${res.output_path}`;
-      const vid = $("#ai-video-preview");
-      if (vid && res.output_url) {
-        vid.src = `${res.output_url}&t=${Date.now()}`;
-        $("#ai-video-preview-box")?.classList.remove("hidden");
-      }
-      await loadFiles();
+      const jobId = submitted.job?.job_id;
+      await watchJobUntilDone(
+        jobId,
+        (j) => {
+          status.textContent = `Job ${j.job_id}: ${j.stage} (${j.progress}%)`;
+        },
+        async (j) => {
+          btn.disabled = false;
+          if (j.status === "completed" && j.result) {
+            status.textContent = j.result.summary || `Generated ${j.result.output_path}`;
+            const vid = $("#ai-video-preview");
+            if (vid && j.result.output_url) {
+              vid.src = `${j.result.output_url}&t=${Date.now()}`;
+              $("#ai-video-preview-box")?.classList.remove("hidden");
+            }
+            if ($("#pub-video-path") && j.result.output_path) {
+              $("#pub-video-path").value = j.result.output_path;
+            }
+            await loadFiles();
+          } else {
+            status.textContent = `AI video ${j.status}: ${j.error || "failed"}`;
+          }
+        }
+      );
     } catch (err) {
       status.textContent = `AI video error: ${err.message}`;
-    } finally {
       btn.disabled = false;
+    }
+  });
+
+  // ---------- One-Click Social Export Kit & Direct Publish ----------
+  $("#social-publish-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const status = $("#pub-status");
+    const outBox = $("#pub-kit-result");
+    status.textContent = "Validating video, extracting thumbnail & preparing export kit...";
+    try {
+      const res = await api("/api/studio/publish-kit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_path: $("#pub-video-path").value.trim(),
+          title: $("#pub-title").value.trim(),
+          caption: $("#pub-caption").value.trim(),
+          platform: $("#pub-platform").value,
+          reencode_compliant: Boolean($("#pub-reencode")?.checked),
+        }),
+      });
+      status.textContent = res.summary || "Publish kit ready!";
+      outBox.classList.remove("hidden");
+      outBox.textContent = JSON.stringify(
+        {
+          kit_path: res.kit_path,
+          guide_path: res.guide_path,
+          video_path: res.video_path,
+          thumbnail_path: res.thumbnail_path,
+          checks: res.checks,
+          warnings: res.warnings,
+        },
+        null,
+        2
+      );
+      await loadFiles();
+    } catch (err) {
+      status.textContent = `Export kit error: ${err.message}`;
+    }
+  });
+
+  $("#btn-publish-yt")?.addEventListener("click", async () => {
+    const status = $("#pub-status");
+    status.textContent = "Uploading Short to YouTube Data API v3...";
+    try {
+      const res = await api("/api/studio/publish-youtube", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_path: $("#pub-video-path").value.trim(),
+          title: $("#pub-title").value.trim() || "AGENT # Short",
+          description: $("#pub-caption").value.trim(),
+          privacy_status: $("#pub-privacy").value || "private",
+        }),
+      });
+      status.textContent = res.summary || `Published: ${res.url}`;
+    } catch (err) {
+      status.textContent = `YouTube publish: ${err.message}`;
+    }
+  });
+
+  $("#btn-publish-ig")?.addEventListener("click", async () => {
+    const status = $("#pub-status");
+    const igUrl = $("#pub-ig-url").value.trim();
+    if (!igUrl) {
+      status.textContent = "Enter a public HTTPS video URL first for Meta Instagram Graph API publishing.";
+      return;
+    }
+    status.textContent = "Publishing Reel via Instagram Graph API...";
+    try {
+      const res = await api("/api/studio/publish-instagram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          video_url: igUrl,
+          caption: $("#pub-caption").value.trim(),
+          share_to_feed: true,
+        }),
+      });
+      status.textContent = res.summary || `Published media_id=${res.media_id}`;
+    } catch (err) {
+      status.textContent = `Instagram publish: ${err.message}`;
     }
   });
 }
