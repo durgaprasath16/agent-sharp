@@ -191,6 +191,31 @@ class VoiceCloneReq(BaseModel):
     voice_name: str = Field(default="My Voice", min_length=1, max_length=80)
 
 
+class RenderReelReq(BaseModel):
+    scenes: List[Dict[str, Any]] = Field(..., min_length=1, max_length=10)
+    output_path: str = "media/studio_reel.mp4"
+    preset: str = "instagram_reels"
+    bg_music_style: str = "kuthu"
+    bg_music_path: Optional[str] = None
+    narrate: bool = True
+    fps: int = 24
+
+
+class GenImageReq(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1500)
+    output_path: str = "media/ai_art.png"
+    aspect_ratio: str = "9:16"
+
+
+class GenVideoReq(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=1500)
+    output_path: str = "media/ai_video.mp4"
+    aspect_ratio: str = "9:16"
+    duration_seconds: int = Field(default=8, ge=3, le=15)
+    reference_image_path: Optional[str] = None
+    model: Optional[str] = None
+
+
 def create_app(
     app_settings: Optional[Settings] = None,
     *,
@@ -808,6 +833,69 @@ def create_app(
             "profile_path": rel_working,
             "summary": f"Voice '{req.voice_name.strip()}' cloned on ElevenLabs and activated ({voice_id}).",
         }
+
+    # ---------- Visual Reel Timeline & AI Video/Image Studio ----------
+
+    @app.get("/api/studio/presets")
+    def get_studio_presets() -> Dict[str, Any]:
+        from app.tools.reel_studio_tools import BEAT_STYLES, EXPORT_PRESETS
+
+        return {
+            "export_presets": EXPORT_PRESETS,
+            "beat_styles": BEAT_STYLES,
+            "gemini_video_model": cfg.gemini_video_model,
+            "gemini_image_model": cfg.gemini_image_model,
+            "max_upload_mb": cfg.max_upload_bytes // (1024 * 1024),
+        }
+
+    @app.post("/api/studio/render-reel")
+    async def studio_render_reel(req: RenderReelReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "render_meme_reel",
+            {
+                "scenes": req.scenes,
+                "output_path": req.output_path,
+                "preset": req.preset,
+                "bg_music_style": req.bg_music_style,
+                "bg_music_path": req.bg_music_path,
+                "narrate": req.narrate,
+                "fps": req.fps,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Reel render failed"))
+        return res
+
+    @app.post("/api/studio/generate-image")
+    async def studio_generate_image(req: GenImageReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "generate_ai_image",
+            {
+                "prompt": req.prompt,
+                "output_path": req.output_path,
+                "aspect_ratio": req.aspect_ratio,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "AI image generation failed"))
+        return res
+
+    @app.post("/api/studio/generate-video")
+    async def studio_generate_video(req: GenVideoReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "generate_ai_video",
+            {
+                "prompt": req.prompt,
+                "output_path": req.output_path,
+                "aspect_ratio": req.aspect_ratio,
+                "duration_seconds": req.duration_seconds,
+                "reference_image_path": req.reference_image_path,
+                "model": req.model,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "AI video generation failed"))
+        return res
 
     # ---------- Tasks, Memory, Workflows ----------
 

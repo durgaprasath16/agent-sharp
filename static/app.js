@@ -1468,6 +1468,200 @@ function bindEvents() {
       appendTraceCard("voice-clone", "Voice Clone Profile", "ERR", "err", err.message);
     }
   });
+
+  // ---------- Visual Reel Timeline & AI Video Studio Controller ----------
+  const reelScenes = [
+    {
+      meme_top: "POV: 3 AM DEADLINE IN CHENNAI",
+      meme_sub: "TAMIL DEV MEME",
+      stamp: "AYYO... ENNA DA IDHU?!",
+      narration: "Macha! Night three A M deadline five mins la irukku, screen full ah red bugs!",
+      motion: "panic_zoom",
+      image_path: "",
+      duration: 4.5,
+    },
+    {
+      meme_top: "AGENT # v2.0 MASS ENTRY",
+      meme_sub: "ALL-IN-ONE STUDIO",
+      stamp: "SEMMA MASS!",
+      narration: "Bayapadadha mapla! Agent Sharp vanthaa coding, voiceover, Reels ellame ready!",
+      motion: "confetti",
+      image_path: "",
+      duration: 4.5,
+    },
+  ];
+
+  function renderReelScenesList() {
+    const list = $("#reel-scenes-list");
+    if (!list) return;
+    list.innerHTML = reelScenes
+      .map(
+        (sc, idx) => `
+      <div class="scene-card" data-scene-idx="${idx}">
+        <div class="scene-card-head">
+          <strong>Scene ${idx + 1}</strong>
+          <div class="approval-actions">
+            <button type="button" class="toolbar-btn" data-scene-ai="${idx}">Gen AI Art</button>
+            <button type="button" class="toolbar-btn" data-scene-up="${idx}" ${idx === 0 ? "disabled" : ""}>&uarr;</button>
+            <button type="button" class="toolbar-btn" data-scene-down="${idx}" ${idx === reelScenes.length - 1 ? "disabled" : ""}>&darr;</button>
+            <button type="button" class="btn-ghost-sm" data-scene-del="${idx}" title="Remove scene">&times;</button>
+          </div>
+        </div>
+        <div class="scene-card-grid">
+          <input type="text" class="text-input" data-field="meme_top" data-idx="${idx}" value="${escHtml(sc.meme_top)}" placeholder="Meme Header (e.g. POV: 3 AM CODING)" />
+          <input type="text" class="text-input" data-field="stamp" data-idx="${idx}" value="${escHtml(sc.stamp)}" placeholder="Reaction Stamp (e.g. SEMMA MASS!)" />
+          <select class="select-compact" data-field="motion" data-idx="${idx}">
+            <option value="zoom_in" ${sc.motion === "zoom_in" ? "selected" : ""}>Smooth Zoom</option>
+            <option value="panic_zoom" ${sc.motion === "panic_zoom" ? "selected" : ""}>Comic Panic Shake</option>
+            <option value="pan" ${sc.motion === "pan" ? "selected" : ""}>Studio Pan</option>
+            <option value="confetti" ${sc.motion === "confetti" ? "selected" : ""}>Hero Confetti</option>
+          </select>
+          <input type="text" class="text-input" data-field="image_path" data-idx="${idx}" value="${escHtml(sc.image_path)}" placeholder="Optional image path (e.g. media/ai_art.png)" />
+        </div>
+        <textarea class="text-input" rows="2" data-field="narration" data-idx="${idx}" placeholder="Tanglish or English narration & word-pop caption text...">${escHtml(sc.narration)}</textarea>
+      </div>`
+      )
+      .join("");
+  }
+
+  renderReelScenesList();
+
+  $("#reel-scenes-list")?.addEventListener("input", (e) => {
+    const t = e.target;
+    if (!t?.dataset?.field) return;
+    const idx = Number(t.dataset.idx);
+    if (reelScenes[idx]) reelScenes[idx][t.dataset.field] = t.value;
+  });
+
+  $("#reel-scenes-list")?.addEventListener("click", async (e) => {
+    const delBtn = e.target.closest("[data-scene-del]");
+    if (delBtn && reelScenes.length > 1) {
+      reelScenes.splice(Number(delBtn.dataset.sceneDel), 1);
+      renderReelScenesList();
+      return;
+    }
+    const upBtn = e.target.closest("[data-scene-up]");
+    if (upBtn) {
+      const i = Number(upBtn.dataset.sceneUp);
+      if (i > 0) {
+        [reelScenes[i - 1], reelScenes[i]] = [reelScenes[i], reelScenes[i - 1]];
+        renderReelScenesList();
+      }
+      return;
+    }
+    const dnBtn = e.target.closest("[data-scene-down]");
+    if (dnBtn) {
+      const i = Number(dnBtn.dataset.sceneDown);
+      if (i < reelScenes.length - 1) {
+        [reelScenes[i + 1], reelScenes[i]] = [reelScenes[i], reelScenes[i + 1]];
+        renderReelScenesList();
+      }
+      return;
+    }
+    const aiBtn = e.target.closest("[data-scene-ai]");
+    if (aiBtn) {
+      const i = Number(aiBtn.dataset.sceneAi);
+      const sc = reelScenes[i];
+      if (!sc) return;
+      aiBtn.disabled = true;
+      aiBtn.textContent = "Generating...";
+      try {
+        const res = await api("/api/studio/generate-image", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: `${sc.meme_top}. ${sc.narration}`,
+            output_path: `media/scene_art_${Date.now()}.png`,
+            aspect_ratio: $("#reel-preset-select")?.value === "youtube_landscape" ? "16:9" : "9:16",
+          }),
+        });
+        sc.image_path = res.output_path;
+        renderReelScenesList();
+        await loadFiles();
+      } catch (err) {
+        $("#reel-render-status").textContent = `AI art error: ${err.message}`;
+      } finally {
+        aiBtn.disabled = false;
+      }
+    }
+  });
+
+  $("#btn-add-scene")?.addEventListener("click", () => {
+    if (reelScenes.length >= 10) return;
+    reelScenes.push({
+      meme_top: `SCENE ${reelScenes.length + 1}`,
+      meme_sub: "AGENT # REEL STUDIO",
+      stamp: "VERA LEVEL!",
+      narration: "",
+      motion: "zoom_in",
+      image_path: "",
+      duration: 4.0,
+    });
+    renderReelScenesList();
+  });
+
+  $("#btn-render-reel")?.addEventListener("click", async () => {
+    const btn = $("#btn-render-reel");
+    const status = $("#reel-render-status");
+    btn.disabled = true;
+    status.textContent = "Rendering animated Reel with captions, voiceover & auto-ducked beat...";
+    try {
+      const res = await api("/api/studio/render-reel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scenes: reelScenes,
+          output_path: `media/studio_reel_${Date.now()}.mp4`,
+          preset: $("#reel-preset-select")?.value || "instagram_reels",
+          bg_music_style: $("#reel-beat-select")?.value || "kuthu",
+          narrate: Boolean($("#reel-narrate-toggle")?.checked),
+        }),
+      });
+      status.textContent = res.summary || `Rendered ${res.output_path}`;
+      const videoEl = $("#reel-preview-video");
+      if (videoEl && res.output_url) {
+        videoEl.src = `${res.output_url}&t=${Date.now()}`;
+        $("#reel-preview-box")?.classList.remove("hidden");
+      }
+      await loadFiles();
+    } catch (err) {
+      status.textContent = `Render failed: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#ai-video-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("#btn-gen-ai-video");
+    const status = $("#ai-video-status");
+    btn.disabled = true;
+    status.textContent = "Generating AI video via Gemini Video API (Google Flow / Gemini Omni Flash)...";
+    try {
+      const res = await api("/api/studio/generate-video", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: $("#ai-video-prompt").value.trim(),
+          output_path: `media/ai_video_${Date.now()}.mp4`,
+          aspect_ratio: $("#ai-video-aspect").value,
+          duration_seconds: Number($("#ai-video-duration").value || 8),
+          reference_image_path: $("#ai-video-ref").value.trim() || undefined,
+        }),
+      });
+      status.textContent = res.summary || `Generated ${res.output_path}`;
+      const vid = $("#ai-video-preview");
+      if (vid && res.output_url) {
+        vid.src = `${res.output_url}&t=${Date.now()}`;
+        $("#ai-video-preview-box")?.classList.remove("hidden");
+      }
+      await loadFiles();
+    } catch (err) {
+      status.textContent = `AI video error: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
 }
 
 document.addEventListener("DOMContentLoaded", init);
