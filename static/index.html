@@ -40,6 +40,10 @@
           <span class="nav-icon">&#10022;</span>
           <span>Reel Studio</span>
         </button>
+        <button class="nav-btn" id="nav-design" data-view="design">
+          <span class="nav-icon">&#9670;</span>
+          <span>Design Studio</span>
+        </button>
       </nav>
 
       <section class="sidebar-section">
@@ -387,6 +391,151 @@
             </form>
             <div id="pub-status" class="muted" style="margin-top: 8px;"></div>
             <div id="pub-kit-result" class="workflow-output hidden" style="margin-top: 10px;"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 5: Canva Graphic Design & Disney-Principles Motion Studio -->
+      <section class="view-panel" id="view-design">
+        <div class="workspace-scroll">
+          <article class="surface-block">
+            <div class="block-header">
+              <div>
+                <h2>Canva-Style Poster, Thumbnail &amp; Banner Designer</h2>
+                <p class="muted">Art-directed templates with Swiss grid hierarchy, 60-30-10 color harmony, optional hero image blending, and social safe zones.</p>
+              </div>
+            </div>
+            <form id="design-poster-form" class="reel-ai-form">
+              <div class="scene-card-grid">
+                <input type="text" id="des-headline" class="text-input" value="DESIGN LIKE A PRO" placeholder="Display Headline (3-8 punchy words)" required />
+                <input type="text" id="des-badge" class="text-input" value="CANVA STUDIO" placeholder="Eyebrow Badge / Kicker" />
+                <select id="des-format" class="select-compact">
+                  <option value="instagram_post" selected>Instagram Post (1080x1080)</option>
+                  <option value="instagram_portrait">Instagram Feed (1080x1350)</option>
+                  <option value="youtube_thumbnail">YouTube Thumbnail (1280x720)</option>
+                  <option value="instagram_story">Story / Reel Cover (1080x1920)</option>
+                  <option value="linkedin_banner">LinkedIn Banner (1200x628)</option>
+                  <option value="poster_a4">Event Poster (A4)</option>
+                </select>
+                <select id="des-template" class="select-compact">
+                  <option value="editorial_bold" selected>Editorial Bold (Swiss Grid)</option>
+                  <option value="minimal_luxury">Minimal Luxury (Gallery)</option>
+                  <option value="tamil_cinema_mass">Tamil Cinema Mass</option>
+                  <option value="saas_modern">SaaS Modern (Glass Card)</option>
+                  <option value="magazine_cover">Magazine Cover</option>
+                  <option value="cyber_neon">Cyber Neon HUD</option>
+                </select>
+                <select id="des-palette" class="select-compact">
+                  <option value="editorial_noir" selected>Editorial Noir &amp; Gold</option>
+                  <option value="warm_terracotta">Warm Terracotta</option>
+                  <option value="tamil_cinema_gold">Tamil Cinema Gold</option>
+                  <option value="minimal_swiss">Minimal Swiss Ivory</option>
+                  <option value="cyber_electric">Cyber Studio Cyan</option>
+                  <option value="emerald_studio">Modern Emerald Craft</option>
+                </select>
+                <input type="text" id="des-cta" class="text-input" value="Try AGENT # Studio" placeholder="Optional CTA Button Text" />
+              </div>
+              <div class="scene-card-grid">
+                <input type="text" id="des-subhead" class="text-input" value="Grid precision, bold typography, and instant export in one studio." placeholder="Supporting Subheadline" />
+                <input type="text" id="des-bg-img" class="text-input" placeholder="Optional hero background image (e.g. media/ai_art.png)" />
+              </div>
+              <div class="reel-settings-row">
+                <button type="submit" class="btn-primary" id="btn-design-poster">Design Graphic PNG</button>
+                <span id="des-poster-status" class="muted"></span>
+              </div>
+            </form>
+            <div id="des-poster-preview-box" class="hidden" style="margin-top: 12px;">
+              <img id="des-poster-preview" alt="Designed graphic preview" style="max-height: 440px; max-width: 100%; border-radius: 10px;" />
+            </div>
+          </article>
+
+          <article class="surface-block" style="margin-top: 16px;">
+            <div class="block-header">
+              <div>
+                <h2>Disney-Principles Motion Graphics Animator</h2>
+                <p class="muted">Render animated title intros, logo reveals, promo cards, and broadcast lower-thirds with cubic-bezier ease-out, squash-and-stretch, stagger, and synthesized SFX.</p>
+              </div>
+            </div>
+            <form id="design-motion-form" class="reel-ai-form">
+              <div class="scene-card-grid">
+                <input type="text" id="mot-headline" class="text-input" value="AGENT # STUDIO" placeholder="Animated Headline / Brand" required />
+                <input type="text" id="mot-subhead" class="text-input" value="Design. Animate. Ship Faster." placeholder="Animated Subheadline" />
+                <select id="mot-preset" class="select-compact">
+                  <option value="kinetic_title" selected>Kinetic Title (Overshoot Ease-Out)</option>
+                  <option value="logo_reveal">Logo Reveal (Squash &amp; Stretch)</option>
+                  <option value="promo_card">Promo Card (Bounce &amp; Shimmer)</option>
+                  <option value="lower_third">Broadcast Lower-Third</option>
+                </select>
+                <select id="mot-aspect" class="select-compact">
+                  <option value="16:9" selected>16:9 Landscape</option>
+                  <option value="9:16">9:16 Reels / Shorts</option>
+                  <option value="1:1">1:1 Square</option>
+                </select>
+                <select id="mot-palette" class="select-compact">
+                  <option value="editorial_noir" selected>Editorial Noir &amp; Gold</option>
+                  <option value="tamil_cinema_gold">Tamil Cinema Gold</option>
+                  <option value="cyber_electric">Cyber Studio Cyan</option>
+                  <option value="warm_terracotta">Warm Terracotta</option>
+                  <option value="emerald_studio">Modern Emerald Craft</option>
+                </select>
+                <input type="number" id="mot-duration" class="text-input" value="4" min="2" max="12" step="0.5" title="Duration (seconds)" />
+              </div>
+              <div class="reel-settings-row">
+                <button type="submit" class="btn-primary" id="btn-render-motion">Render Motion Graphic MP4</button>
+                <span id="des-motion-status" class="muted"></span>
+              </div>
+            </form>
+            <div id="des-motion-preview-box" class="hidden" style="margin-top: 12px;">
+              <video id="des-motion-preview" controls style="max-height: 400px; max-width: 100%; border-radius: 10px; background: #000;"></video>
+            </div>
+          </article>
+
+          <article class="surface-block" style="margin-top: 16px;">
+            <div class="block-header">
+              <div>
+                <h2>Brand Identity Kit &amp; Multi-Slide Carousel Builder</h2>
+                <p class="muted">Generate a 1600x1000 Brand Style Guide Board (with WCAG contrast ratios) or a swipeable Instagram/LinkedIn carousel deck.</p>
+              </div>
+            </div>
+            <form id="design-brand-form" class="reel-ai-form">
+              <div class="scene-card-grid">
+                <input type="text" id="brand-name-input" class="text-input" value="AGENT # Creative" placeholder="Brand or Channel Name" required />
+                <input type="text" id="brand-tagline-input" class="text-input" value="Senior Design, Animation &amp; AI Craft" placeholder="Brand Tagline" />
+                <select id="brand-palette-select" class="select-compact">
+                  <option value="editorial_noir" selected>Editorial Noir &amp; Gold</option>
+                  <option value="warm_terracotta">Warm Terracotta</option>
+                  <option value="tamil_cinema_gold">Tamil Cinema Gold</option>
+                  <option value="minimal_swiss">Minimal Swiss Ivory</option>
+                  <option value="cyber_electric">Cyber Studio Cyan</option>
+                  <option value="emerald_studio">Modern Emerald Craft</option>
+                </select>
+                <button type="submit" class="btn-primary" id="btn-gen-brand-kit">Generate Brand Kit Board</button>
+              </div>
+            </form>
+            <div id="des-brand-status" class="muted" style="margin-top: 8px;"></div>
+            <div id="des-brand-preview-box" class="hidden" style="margin-top: 10px;">
+              <img id="des-brand-preview" alt="Brand identity board preview" style="max-height: 380px; max-width: 100%; border-radius: 10px;" />
+            </div>
+
+            <form id="design-carousel-form" class="reel-ai-form" style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-subtle);">
+              <div class="scene-card-grid">
+                <input type="text" id="car-title" class="text-input" value="5 Pro Design Rules" placeholder="Carousel Hook Title (Slide 1)" required />
+                <select id="car-template" class="select-compact">
+                  <option value="saas_modern" selected>SaaS Modern</option>
+                  <option value="editorial_bold">Editorial Bold</option>
+                  <option value="minimal_luxury">Minimal Luxury</option>
+                  <option value="cyber_neon">Cyber Neon</option>
+                </select>
+                <button type="submit" class="btn-secondary" id="btn-gen-carousel">Generate Carousel Deck</button>
+              </div>
+              <textarea id="car-slides-text" class="text-input" rows="3" placeholder="One slide per line as Headline | Supporting copy">1. Visual Hierarchy | Lead with one bold 3-6 word headline and keep 35% breathing whitespace.
+2. 60-30-10 Color Rule | 60% surface, 30% support tone, and 10% high-contrast focal accent.
+3. Disney Easing Curves | Use smooth ease-out overshoot instead of stiff linear animation.</textarea>
+            </form>
+            <div id="des-carousel-status" class="muted" style="margin-top: 8px;"></div>
+            <div id="des-carousel-preview-box" class="hidden" style="margin-top: 10px;">
+              <img id="des-carousel-preview" alt="Carousel overview preview" style="max-height: 400px; max-width: 100%; border-radius: 10px;" />
+            </div>
           </article>
         </div>
       </section>

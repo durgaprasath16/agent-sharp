@@ -912,6 +912,8 @@ function switchView(viewName) {
     chat: "Studio Chat",
     workflows: "Workflows & Tasks",
     media: "Media & Files",
+    reel: "Visual Reel Studio",
+    design: "Canva & Motion Design Studio",
   };
   $("#topbar-title").textContent = titles[viewName] || "Studio Chat";
   if (viewName === "media") loadFiles();
@@ -1866,6 +1868,138 @@ function bindEvents() {
       status.textContent = res.summary || `Published media_id=${res.media_id}`;
     } catch (err) {
       status.textContent = `Instagram publish: ${err.message}`;
+    }
+  });
+
+  // ---------- Canva Graphic Design & Motion Graphics Studio ----------
+  $("#design-poster-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const status = $("#des-poster-status");
+    const btn = $("#btn-design-poster");
+    btn.disabled = true;
+    status.textContent = "Designing graphic...";
+    try {
+      const res = await api("/api/design/poster", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          headline: $("#des-headline").value.trim(),
+          subheadline: $("#des-subhead").value.trim(),
+          badge: $("#des-badge").value.trim(),
+          cta_text: $("#des-cta").value.trim(),
+          format: $("#des-format").value,
+          template: $("#des-template").value,
+          palette: $("#des-palette").value,
+          background_image_path: $("#des-bg-img").value.trim() || undefined,
+          output_path: `media/designs/poster_${Date.now()}.png`,
+        }),
+      });
+      status.textContent = res.summary || `Saved ${res.output_path}`;
+      const img = $("#des-poster-preview");
+      if (img && res.output_url) {
+        img.src = `${res.output_url}&t=${Date.now()}`;
+        $("#des-poster-preview-box")?.classList.remove("hidden");
+      }
+      await loadFiles();
+    } catch (err) {
+      status.textContent = `Design failed: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#design-motion-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const status = $("#des-motion-status");
+    const btn = $("#btn-render-motion");
+    btn.disabled = true;
+    status.textContent = "Animating motion graphic with ease-out curves & SFX...";
+    try {
+      const res = await api("/api/design/motion-graphic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          headline: $("#mot-headline").value.trim(),
+          subheadline: $("#mot-subhead").value.trim(),
+          preset: $("#mot-preset").value,
+          aspect_ratio: $("#mot-aspect").value,
+          palette: $("#mot-palette").value,
+          duration_seconds: Number($("#mot-duration").value || 4),
+          output_path: `media/designs/motion_${Date.now()}.mp4`,
+        }),
+      });
+      status.textContent = res.summary || `Rendered ${res.output_path}`;
+      const vid = $("#des-motion-preview");
+      if (vid && res.output_url) {
+        vid.src = `${res.output_url}&t=${Date.now()}`;
+        $("#des-motion-preview-box")?.classList.remove("hidden");
+      }
+      await loadFiles();
+    } catch (err) {
+      status.textContent = `Motion render failed: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("#design-brand-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const status = $("#des-brand-status");
+    status.textContent = "Generating Brand Identity Board & WCAG specs...";
+    try {
+      const res = await api("/api/design/brand-kit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          brand_name: $("#brand-name-input").value.trim(),
+          tagline: $("#brand-tagline-input").value.trim(),
+          palette: $("#brand-palette-select").value,
+        }),
+      });
+      status.textContent = res.summary || `Created ${res.board_path}`;
+      const img = $("#des-brand-preview");
+      if (img && res.output_url) {
+        img.src = `${res.output_url}&t=${Date.now()}`;
+        $("#des-brand-preview-box")?.classList.remove("hidden");
+      }
+      await loadFiles();
+    } catch (err) {
+      status.textContent = `Brand kit failed: ${err.message}`;
+    }
+  });
+
+  $("#design-carousel-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const status = $("#des-carousel-status");
+    status.textContent = "Designing multi-slide carousel deck...";
+    try {
+      const rawLines = ($("#car-slides-text").value || "")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const slides = rawLines.map((line) => {
+        const [headline, ...rest] = line.split("|");
+        return { headline: headline.trim(), body: rest.join("|").trim() };
+      });
+      const res = await api("/api/design/carousel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: $("#car-title").value.trim(),
+          slides: slides.length ? slides : [{ headline: "Slide 1", body: "Key takeaway" }],
+          template: $("#car-template").value,
+          palette: $("#brand-palette-select")?.value || "editorial_noir",
+        }),
+      });
+      status.textContent = res.summary || `Created ${res.slide_count} slides`;
+      const img = $("#des-carousel-preview");
+      if (img && res.output_url) {
+        img.src = `${res.output_url}&t=${Date.now()}`;
+        $("#des-carousel-preview-box")?.classList.remove("hidden");
+      }
+      await loadFiles();
+    } catch (err) {
+      status.textContent = `Carousel failed: ${err.message}`;
     }
   });
 }

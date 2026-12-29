@@ -241,6 +241,52 @@ class PublishInstagramReq(BaseModel):
     share_to_feed: bool = True
 
 
+class DesignPosterReq(BaseModel):
+    headline: str = Field(..., min_length=1, max_length=180)
+    subheadline: str = ""
+    badge: str = ""
+    cta_text: str = ""
+    footer_text: str = "AGENT # STUDIO"
+    format: str = "instagram_post"
+    template: str = "editorial_bold"
+    palette: str = "editorial_noir"
+    custom_colors: Optional[Dict[str, str]] = None
+    background_image_path: Optional[str] = None
+    output_path: str = "media/designs/canva_poster.png"
+
+
+class DesignCarouselReq(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    slides: List[Dict[str, str]] = Field(..., min_length=1, max_length=8)
+    cta_text: str = "Follow & Save for More"
+    footer_text: str = "@agent_sharp"
+    format: str = "instagram_portrait"
+    template: str = "saas_modern"
+    palette: str = "editorial_noir"
+    output_dir: str = "media/carousels"
+
+
+class BrandKitReq(BaseModel):
+    brand_name: str = Field(..., min_length=1, max_length=100)
+    tagline: str = "Design. Animate. Ship."
+    palette: str = "editorial_noir"
+    custom_colors: Optional[Dict[str, str]] = None
+    output_dir: str = "media/brand_kits"
+
+
+class MotionGraphicReq(BaseModel):
+    headline: str = Field(..., min_length=1, max_length=160)
+    subheadline: str = ""
+    badge: str = "AGENT # STUDIO"
+    preset: str = "kinetic_title"
+    aspect_ratio: str = "16:9"
+    duration_seconds: float = Field(default=4.0, ge=2.0, le=12.0)
+    palette: str = "editorial_noir"
+    output_path: str = "media/designs/motion_graphic.mp4"
+    fps: int = Field(default=24, ge=12, le=30)
+    include_sfx: bool = True
+
+
 def create_app(
     app_settings: Optional[Settings] = None,
     *,
@@ -1090,6 +1136,131 @@ def create_app(
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "Instagram publish failed"))
         return res
+
+    # ---------- Canva Graphic Design & Motion Graphics Studio ----------
+
+    @app.get("/api/design/presets")
+    def get_design_presets() -> Dict[str, Any]:
+        from app.tools.design_studio_tools import (
+            BRAND_PALETTES,
+            DESIGN_FORMATS,
+            DESIGN_TEMPLATES,
+            MOTION_PRESETS,
+        )
+
+        return {
+            "formats": DESIGN_FORMATS,
+            "templates": DESIGN_TEMPLATES,
+            "palettes": BRAND_PALETTES,
+            "motion_presets": MOTION_PRESETS,
+        }
+
+    @app.post("/api/design/poster")
+    async def api_design_poster(req: DesignPosterReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "design_canva_poster",
+            {
+                "headline": req.headline,
+                "subheadline": req.subheadline,
+                "badge": req.badge,
+                "cta_text": req.cta_text,
+                "footer_text": req.footer_text,
+                "format": req.format,
+                "template": req.template,
+                "palette": req.palette,
+                "custom_colors": req.custom_colors,
+                "background_image_path": req.background_image_path,
+                "output_path": req.output_path,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Poster design failed"))
+        return res
+
+    @app.post("/api/design/carousel")
+    async def api_design_carousel(req: DesignCarouselReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "design_carousel_deck",
+            {
+                "title": req.title,
+                "slides": req.slides,
+                "cta_text": req.cta_text,
+                "footer_text": req.footer_text,
+                "format": req.format,
+                "template": req.template,
+                "palette": req.palette,
+                "output_dir": req.output_dir,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Carousel design failed"))
+        return res
+
+    @app.post("/api/design/brand-kit")
+    async def api_design_brand_kit(req: BrandKitReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "create_brand_kit",
+            {
+                "brand_name": req.brand_name,
+                "tagline": req.tagline,
+                "palette": req.palette,
+                "custom_colors": req.custom_colors,
+                "output_dir": req.output_dir,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Brand kit creation failed"))
+        return res
+
+    @app.post("/api/design/motion-graphic")
+    async def api_design_motion_graphic(req: MotionGraphicReq) -> Dict[str, Any]:
+        res = await registry.execute(
+            "render_motion_graphic",
+            {
+                "headline": req.headline,
+                "subheadline": req.subheadline,
+                "badge": req.badge,
+                "preset": req.preset,
+                "aspect_ratio": req.aspect_ratio,
+                "duration_seconds": req.duration_seconds,
+                "palette": req.palette,
+                "output_path": req.output_path,
+                "fps": req.fps,
+                "include_sfx": req.include_sfx,
+            },
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Motion graphic render failed"))
+        return res
+
+    @app.post("/api/design/motion-graphic-async", status_code=202)
+    async def api_design_motion_graphic_async(req: MotionGraphicReq) -> Dict[str, Any]:
+        async def _run(update_progress):
+            update_progress(20, f"Animating '{req.preset}' with Disney ease-out curves...")
+            res = await registry.execute(
+                "render_motion_graphic",
+                {
+                    "headline": req.headline,
+                    "subheadline": req.subheadline,
+                    "badge": req.badge,
+                    "preset": req.preset,
+                    "aspect_ratio": req.aspect_ratio,
+                    "duration_seconds": req.duration_seconds,
+                    "palette": req.palette,
+                    "output_path": req.output_path,
+                    "fps": req.fps,
+                    "include_sfx": req.include_sfx,
+                },
+            )
+            update_progress(95, "Finalizing motion graphic MP4 & SFX...")
+            return res
+
+        rec = job_manager.submit(
+            kind="motion_graphic",
+            title=f"Motion Graphic ({req.preset}, {req.aspect_ratio})",
+            factory=_run,
+        )
+        return {"ok": True, "job": rec.to_dict()}
 
     # ---------- Tasks, Memory, Workflows ----------
 
