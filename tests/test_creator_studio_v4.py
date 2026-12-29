@@ -267,6 +267,82 @@ def test_local_xtts_voice_clone_url_wired_into_voiceover(tmp_path: Path, monkeyp
     assert (cfg.workspace_dir / "media" / "local_cloned.wav").exists()
 
 
+def test_gemini_38_flash_tts_expressive_voiceover_mocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import math
+    import struct
+
+    cfg = _make_settings(tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-tts-key")
+    storage = Storage(cfg.db_path)
+    reg = ToolRegistry()
+    reg.discover_and_register(cfg, storage)
+
+    # 0.5s 24kHz 16-bit mono PCM sine tone
+    pcm = b"".join(
+        struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * i / 24000)))
+        for i in range(12000)
+    )
+    b64_pcm = base64.b64encode(pcm).decode("ascii")
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self) -> Dict[str, Any]:
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "audio/pcm;rate=24000",
+                                        "data": b64_pcm,
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+
+    captured: Dict[str, Any] = {}
+
+    class FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: Any) -> FakeResp:
+            captured["url"] = url
+            captured["json"] = kwargs.get("json")
+            return FakeResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    res = asyncio.run(
+        reg.execute(
+            "generate_voiceover",
+            {
+                "text": "Macha! <laugh> AGENT Sharp vera level da!",
+                "output_path": "media/gemini_expressive.mp3",
+                "expression_style": "Energetic young Chennai tech creator with warm expressive Tanglish delivery",
+                "voice_name": "Puck",
+            },
+        )
+    )
+    assert res["ok"] is True, res
+    assert res["engine"] == "gemini_tts:gemini-3.8-flash-tts"
+    assert res["voice_name"] == "Puck"
+    assert "v1beta/models/gemini-3.8-flash-tts:generateContent" in captured["url"]
+    assert captured["json"]["contents"][0]["parts"][0]["speech_metadata"]["style"].startswith("Energetic")
+    assert (cfg.workspace_dir / "media" / "gemini_expressive.mp3").stat().st_size > 500
+
+
 def test_async_jobs_and_publish_api_endpoints_and_ui(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path)
     app = create_app(cfg)

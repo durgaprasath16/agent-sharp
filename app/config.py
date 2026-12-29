@@ -127,6 +127,12 @@ class Settings:
     gemini_image_model: str = field(
         default_factory=lambda: os.environ.get("GEMINI_IMAGE_MODEL", "imagen-4.0-generate-001")
     )
+    gemini_tts_model: str = field(
+        default_factory=lambda: os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts")
+    )
+    gemini_tts_voice: str = field(
+        default_factory=lambda: os.environ.get("GEMINI_TTS_VOICE", "Puck")
+    )
     openai_model: str = field(
         default_factory=lambda: os.environ.get("OPENAI_MODEL", "gpt-6.2-sol")
     )
