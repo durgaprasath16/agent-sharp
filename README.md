@@ -195,26 +195,27 @@ Create `~/.agentsharp/config.json` (or set `AGENTSHARP_CONFIG=/path/to/config.js
 
 ## Test Results & Coverage Proof
 
-Run the full suite:
+Run the exact GitHub Actions CI suite locally (`.github/workflows/ci.yml`):
 
 ```bash
+python3 -m compileall -q app cli.py tests
 ./.venv/bin/pytest -v -W default
 ```
 
-Latest verified test run (**40 passed, 0 failed, 0 warnings** in `11.69s`) with **87% total statement coverage** across new & upgraded v2 modules:
+Latest verified run (**46 passed, 0 failed, 0 warnings**) with **93% total statement coverage** across new & upgraded v2 modules (and **100%** on `app/llm/router.py`):
 
 | Module | Statements | Missed | Coverage |
 | --- | ---: | ---: | ---: |
+| `app/llm/router.py` | 173 | 0 | **100%** |
 | `app/tools/registry.py` | 97 | 3 | **97%** |
 | `app/checkpoints.py` | 77 | 5 | **94%** |
+| `app/memory_store.py` | 145 | 8 | **94%** |
 | `app/llm/usage.py` | 28 | 2 | **93%** |
-| `app/memory_store.py` | 115 | 8 | **93%** |
-| `app/agent.py` | 205 | 22 | **89%** |
+| `app/agent.py` | 209 | 22 | **89%** |
 | `app/planner.py` | 47 | 5 | **89%** |
 | `app/safety.py` | 88 | 10 | **89%** |
 | `app/mcp_client.py` | 127 | 17 | **87%** |
-| `app/llm/router.py` | 173 | 54 | **69%** |
-| **Total (v2 Modules)** | **957** | **126** | **87%** |
+| **Total (v2 Modules)** | **991** | **72** | **93%** |
 
 ---
 

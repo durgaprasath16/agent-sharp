@@ -16,6 +16,12 @@ const state = {
   recognition: null,
   activeAudio: null,
   accessToken: sessionStorage.getItem(TOKEN_STORAGE_KEY) || "",
+  dryRun: false,
+  planMode: false,
+  enforcePermissions: false,
+  pendingApproval: null,
+  lastPromptText: "",
+  streamBuffer: "",
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -297,12 +303,37 @@ function updateSkillTagline() {
   }
 }
 
+function updateUsageBadge(usage) {
+  const el = $("#topbar-usage-badge");
+  if (!el || !usage) return;
+  const tok = Number(usage.total_tokens || 0).toLocaleString();
+  const cost = Number(usage.estimated_cost_usd || 0).toFixed(5);
+  el.textContent = `${tok} tok · $${cost}`;
+}
+
+function showApprovalBanner(kind, title, desc, payload = {}) {
+  state.pendingApproval = { kind, ...payload };
+  const banner = $("#approval-banner");
+  if (!banner) return;
+  $("#approval-title").textContent = title;
+  $("#approval-desc").textContent = desc;
+  $("#btn-approval-accept").textContent =
+    kind === "plan" ? "Approve Plan & Execute" : `Approve ${payload.level || "Action"} & Retry`;
+  banner.classList.remove("hidden");
+}
+
+function hideApprovalBanner() {
+  state.pendingApproval = null;
+  $("#approval-banner")?.classList.add("hidden");
+}
+
 function renderProviders() {
   const p = state.providers;
   const order = [
     ["anthropic", "Claude"],
     ["gemini", "Gemini"],
     ["openai", "OpenAI"],
+    ["openai_compat", "OpenAI-Compat"],
     ["elevenlabs", "ElevenLabs"],
   ];
   $("#provider-dots").innerHTML = order
@@ -324,6 +355,12 @@ function renderProviders() {
   if (p.anthropic?.model) $("#model-anthropic").value = p.anthropic.model;
   if (p.gemini?.model) $("#model-gemini").value = p.gemini.model;
   if (p.openai?.model) $("#model-openai").value = p.openai.model;
+  if (p.openai_compat?.model && $("#model-openai-compat")) {
+    $("#model-openai-compat").value = p.openai_compat.model;
+  }
+  if (p.openai_compat?.base_url && $("#url-openai-compat")) {
+    $("#url-openai-compat").value = p.openai_compat.base_url;
+  }
 }
 
 /* ---------- Sessions & Chat ---------- */
@@ -355,6 +392,7 @@ function renderSessionsList() {
 
 async function selectSession(sessionId) {
   state.activeSessionId = sessionId;
+  hideApprovalBanner();
   renderSessionsList();
   const detail = await api(`/api/sessions/${sessionId}`);
   const sess = detail.session;
@@ -363,6 +401,7 @@ async function selectSession(sessionId) {
   $("#skill-select").value = state.activeSkillId;
   $("#mode-select").value = state.mode;
   updateSkillTagline();
+  if (detail.usage) updateUsageBadge(detail.usage);
   renderMessages(detail.messages || []);
 }
 
@@ -535,7 +574,7 @@ function appendTraceCard(id, title, pillText, pillCls, detail) {
   feed.scrollTop = feed.scrollHeight;
 }
 
-async function sendPrompt(promptText) {
+async function sendPrompt(promptText, opts = {}) {
   const text = promptText.trim();
   if (!text || state.streaming) return;
   if (!state.activeSessionId) {
@@ -546,6 +585,12 @@ async function sendPrompt(promptText) {
     });
     state.activeSessionId = created.session.id;
   }
+
+  hideApprovalBanner();
+  if (!text.startsWith("/")) {
+    state.lastPromptText = text;
+  }
+  state.streamBuffer = "";
 
   // Switch to chat view if triggered from quick action
   switchView("chat");
@@ -583,6 +628,13 @@ async function sendPrompt(promptText) {
         message: text,
         skill_id: state.activeSkillId,
         mode: state.mode,
+        dry_run: opts.dry_run !== undefined ? opts.dry_run : state.dryRun,
+        plan_mode: opts.plan_mode !== undefined ? opts.plan_mode : state.planMode,
+        plan_approved: Boolean(opts.plan_approved),
+        enforce_permissions:
+          opts.enforce_permissions !== undefined ? opts.enforce_permissions : state.enforcePermissions,
+        approve_write: Boolean(opts.approve_write),
+        approve_dangerous: Boolean(opts.approve_dangerous),
       }),
     });
 
@@ -653,6 +705,7 @@ function handleStreamEvent(ev, pendingId) {
         `<span class="provider-badge">${escHtml(ev.provider)}</span><span>${escHtml(ev.model)}</span>`;
     }
   } else if (ev.type === "usage") {
+    updateUsageBadge(ev.session_usage);
     appendTraceCard(
       "session-usage",
       "Session Usage & Cost",
@@ -667,7 +720,13 @@ function handleStreamEvent(ev, pendingId) {
       `Plan Mode (${ev.plan?.complexity || "medium"})`,
       "REVIEW",
       "running",
-      `Candidate files: ${files}\nReply /approve to execute.`
+      `Candidate files: ${files}\nClick Approve Plan or reply /approve to execute.`
+    );
+    showApprovalBanner(
+      "plan",
+      `Plan Mode (${ev.plan?.complexity || "medium"}) — Approval Required`,
+      `Candidate files: ${files}`,
+      { plan: ev.plan }
     );
   } else if (ev.type === "approval_required") {
     appendTraceCard(
@@ -677,6 +736,12 @@ function handleStreamEvent(ev, pendingId) {
       "err",
       ev.reason || "Explicit approval required."
     );
+    showApprovalBanner(
+      "safety_gate",
+      `Safety Gate [${ev.level}] — ${ev.tool}`,
+      ev.reason || "Explicit approval required before executing this tool.",
+      { level: ev.level, tool: ev.tool }
+    );
   } else if (ev.type === "rollback") {
     appendTraceCard(
       "rollback",
@@ -685,6 +750,15 @@ function handleStreamEvent(ev, pendingId) {
       ev.result?.ok ? "ok" : "err",
       ev.result?.summary || ev.result?.error || ""
     );
+  } else if (ev.type === "token") {
+    state.streamBuffer += String(ev.delta || "");
+    const pending = document.getElementById(pendingId);
+    if (pending) {
+      const body = pending.querySelector(".msg-body");
+      if (body) body.innerHTML = renderMarkdown(state.streamBuffer);
+      const stream = $("#chat-stream");
+      stream.scrollTop = stream.scrollHeight;
+    }
   } else if (ev.type === "tool_start") {
     $("#inspector-status").textContent = `Running ${ev.tool}...`;
     appendTraceCard(
@@ -716,6 +790,8 @@ function handleStreamEvent(ev, pendingId) {
     } else {
       announceSR("AGENT # replied.");
     }
+  } else if (ev.type === "done") {
+    if (ev.usage) updateUsageBadge(ev.usage);
   } else if (ev.type === "error") {
     appendTraceCard(null, "agent_error", "ERR", "err", ev.error);
   }
@@ -1115,20 +1191,73 @@ function bindEvents() {
     }
   });
 
+  // v2 Mode toggles & quick action buttons
+  $("#toggle-dry-run")?.addEventListener("change", (e) => {
+    state.dryRun = Boolean(e.target.checked);
+  });
+  $("#toggle-plan-mode")?.addEventListener("change", (e) => {
+    state.planMode = Boolean(e.target.checked);
+  });
+  $("#toggle-safety-gate")?.addEventListener("change", (e) => {
+    state.enforcePermissions = Boolean(e.target.checked);
+  });
+  $("#btn-quick-rollback")?.addEventListener("click", () => sendPrompt("/rollback"));
+  $("#btn-quick-memory")?.addEventListener("click", () => sendPrompt("/memory"));
+  $("#btn-quick-usage")?.addEventListener("click", () => sendPrompt("/usage"));
+  $("#btn-connect-mcp")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/mcp/connect", { method: "POST" });
+      appendTraceCard(
+        "mcp-sync",
+        "MCP Server Sync",
+        `${res.tools_registered || 0} tools`,
+        "ok",
+        `Servers configured: ${res.servers_configured || 0}`
+      );
+      const cfg = await api("/api/config");
+      state.tools = cfg.tools || [];
+      $("#topbar-tools-badge").textContent = `${state.tools.length} tools active`;
+    } catch (err) {
+      appendTraceCard("mcp-sync", "MCP Server Sync", "ERR", "err", err.message);
+    }
+  });
+
+  // Interactive Approval Banner (Plan Mode & Safety Gate)
+  $("#btn-approval-dismiss")?.addEventListener("click", hideApprovalBanner);
+  $("#btn-approval-accept")?.addEventListener("click", () => {
+    const pending = state.pendingApproval;
+    hideApprovalBanner();
+    if (!pending) return;
+    if (pending.kind === "plan") {
+      sendPrompt("/approve", { plan_approved: true });
+      return;
+    }
+    const retryText = state.lastPromptText || "/approve";
+    if (pending.level === "DANGEROUS") {
+      sendPrompt(retryText, { approve_write: true, approve_dangerous: true, enforce_permissions: true });
+    } else {
+      sendPrompt(retryText, { approve_write: true, enforce_permissions: true });
+    }
+  });
+
   $("#settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const body = {
       gemini_model: $("#model-gemini").value.trim() || undefined,
       openai_model: $("#model-openai").value.trim() || undefined,
       anthropic_model: $("#model-anthropic").value.trim() || undefined,
+      openai_compat_base_url: $("#url-openai-compat")?.value.trim() || undefined,
+      openai_compat_model: $("#model-openai-compat")?.value.trim() || undefined,
     };
     const ka = $("#key-anthropic").value.trim();
     const kg = $("#key-gemini").value.trim();
     const ko = $("#key-openai").value.trim();
+    const kc = $("#key-openai-compat")?.value.trim() || "";
     const ke = $("#key-elevenlabs").value.trim();
     if (ka) body.anthropic_api_key = ka;
     if (kg) body.gemini_api_key = kg;
     if (ko) body.openai_api_key = ko;
+    if (kc) body.openai_compat_api_key = kc;
     if (ke) body.elevenlabs_api_key = ke;
 
     const res = await api("/api/config/keys", {
@@ -1141,6 +1270,7 @@ function bindEvents() {
     $("#key-anthropic").value = "";
     $("#key-gemini").value = "";
     $("#key-openai").value = "";
+    if ($("#key-openai-compat")) $("#key-openai-compat").value = "";
     $("#key-elevenlabs").value = "";
     $("#settings-feedback").textContent = "Saved! Connected models are active immediately.";
     setTimeout(closeModal, 600);

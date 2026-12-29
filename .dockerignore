@@ -1,0 +1,9 @@
+.git
+.venv
+.env
+data/
+workspace/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage

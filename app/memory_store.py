@@ -1,4 +1,4 @@
-"""Long-term memory engine: MEMORY.md loader, last-20 session recall, TF-IDF vector + keyword search, /memory & /forget."""
+"""Long-term memory engine: MEMORY.md loader, last-20 session recall, hybrid semantic (synonym + char n-gram + TF-IDF) search, /memory & /forget."""
 
 from __future__ import annotations
 
@@ -6,16 +6,59 @@ import math
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 from app.storage import Storage
 
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
 
+# Lightweight domain concept clusters enabling offline semantic recall across synonyms
+_SYNONYM_GROUPS: Tuple[Tuple[str, ...], ...] = (
+    ("auth", "authentication", "login", "signin", "token", "bearer", "jwt", "session", "oauth"),
+    ("db", "database", "sql", "sqlite", "postgres", "postgresql", "pgvector", "schema", "query"),
+    ("security", "secure", "hardening", "cors", "xss", "csrf", "sandbox", "permission", "guard"),
+    ("docker", "container", "containerized", "sandbox", "image", "kubernetes", "deploy", "deployment", "cloud"),
+    ("video", "ffmpeg", "clip", "shorts", "reels", "render", "subtitle", "srt", "caption", "reframe"),
+    ("audio", "voice", "voiceover", "tts", "speech", "elevenlabs", "espeak", "mic", "dictation"),
+    ("bug", "error", "crash", "exception", "failure", "debug", "debugging", "fix", "patch", "rollback"),
+    ("refactor", "redesign", "architecture", "modular", "cleanup", "optimize", "performance"),
+    ("test", "tests", "pytest", "unittest", "coverage", "ci", "pipeline", "workflow"),
+    ("model", "llm", "router", "provider", "anthropic", "claude", "openai", "gpt", "gemini", "ollama"),
+)
+
+_SYNONYM_LOOKUP: Dict[str, Set[str]] = {}
+for _group in _SYNONYM_GROUPS:
+    _group_set = set(_group)
+    for _term in _group:
+        _SYNONYM_LOOKUP.setdefault(_term, set()).update(_group_set)
+
 
 def _tokenize(text: str) -> List[str]:
     return [t.lower() for t in _TOKEN_RE.findall(text or "")]
+
+
+def _expand_semantic_tokens(tokens: List[str]) -> List[str]:
+    """Expand tokens with lightweight domain concept tags so synonyms match semantically."""
+    expanded = list(tokens)
+    for tok in set(tokens):
+        related = _SYNONYM_LOOKUP.get(tok)
+        if related:
+            for syn in related:
+                if syn != tok:
+                    expanded.append(f"__syn_{syn}")
+    return expanded
+
+
+def _char_ngrams(tokens: List[str], n: int = 3) -> List[str]:
+    grams: List[str] = []
+    for tok in tokens:
+        if len(tok) < n:
+            grams.append(tok)
+        else:
+            for i in range(len(tok) - n + 1):
+                grams.append(tok[i : i + n])
+    return grams
 
 
 def _cosine_similarity(vec_a: Dict[str, float], vec_b: Dict[str, float]) -> float:
@@ -33,7 +76,7 @@ def _cosine_similarity(vec_a: Dict[str, float], vec_b: Dict[str, float]) -> floa
 
 
 class LongTermMemoryEngine:
-    """Combines persistent MEMORY.md, SQLite KV memory, and TF-IDF vector + keyword search over the last 20 sessions."""
+    """Combines persistent MEMORY.md, SQLite KV memory, and hybrid semantic + TF-IDF search over the last 20 sessions."""
 
     def __init__(self, storage: Storage, project_root: Path, workspace_dir: Path) -> None:
         self.storage = storage
@@ -96,25 +139,31 @@ class LongTermMemoryEngine:
         return docs
 
     def search(self, query: str, top_k: int = 5, max_sessions: int = 20) -> List[Dict[str, Any]]:
-        """Hybrid TF-IDF cosine vector similarity + exact keyword overlap search."""
-        q_tokens = _tokenize(query)
-        if not q_tokens:
+        """Hybrid semantic (synonym-expanded TF-IDF + char 3-gram vector cosine) + exact keyword search."""
+        q_raw = _tokenize(query)
+        if not q_raw:
             return []
 
         docs = self._build_corpus(max_sessions=max_sessions)
         if not docs:
             return []
 
-        tokenized_docs = [_tokenize(d["text"]) for d in docs]
+        raw_docs = [_tokenize(d["text"]) for d in docs]
+        sem_docs = [_expand_semantic_tokens(toks) for toks in raw_docs]
+        ngram_docs = [_char_ngrams(toks) for toks in raw_docs]
         n_docs = len(docs)
 
-        # Compute document frequency across corpus + query
-        df: Counter[str] = Counter()
-        for toks in tokenized_docs:
-            for term in set(toks):
-                df[term] += 1
+        def build_df(corpus: List[List[str]]) -> Counter[str]:
+            counts: Counter[str] = Counter()
+            for toks in corpus:
+                for term in set(toks):
+                    counts[term] += 1
+            return counts
 
-        def tfidf_vec(toks: List[str]) -> Dict[str, float]:
+        sem_df = build_df(sem_docs)
+        ngram_df = build_df(ngram_docs)
+
+        def tfidf_vec(toks: List[str], df: Counter[str]) -> Dict[str, float]:
             tf = Counter(toks)
             total = max(1, len(toks))
             vec: Dict[str, float] = {}
@@ -123,18 +172,18 @@ class LongTermMemoryEngine:
                 vec[term] = (count / total) * idf
             return vec
 
-        q_vec = tfidf_vec(q_tokens)
-        q_set = set(q_tokens)
+        q_sem_vec = tfidf_vec(_expand_semantic_tokens(q_raw), sem_df)
+        q_ngram_vec = tfidf_vec(_char_ngrams(q_raw), ngram_df)
+        q_set = set(q_raw)
         scored: List[Tuple[float, Dict[str, Any]]] = []
 
-        for doc, toks in zip(docs, tokenized_docs):
-            if not toks:
+        for doc, raw_toks, sem_toks, ng_toks in zip(docs, raw_docs, sem_docs, ngram_docs):
+            if not raw_toks:
                 continue
-            d_vec = tfidf_vec(toks)
-            vec_score = _cosine_similarity(q_vec, d_vec)
-            overlap = len(q_set & set(toks)) / max(1, len(q_set))
-            # Hybrid score combining TF-IDF cosine + keyword coverage
-            score = round(0.7 * vec_score + 0.3 * overlap, 4)
+            sem_score = _cosine_similarity(q_sem_vec, tfidf_vec(sem_toks, sem_df))
+            ng_score = _cosine_similarity(q_ngram_vec, tfidf_vec(ng_toks, ngram_df))
+            overlap = len(q_set & set(raw_toks)) / max(1, len(q_set))
+            score = round(0.50 * sem_score + 0.25 * ng_score + 0.25 * overlap, 4)
             if score > 0.05:
                 scored.append(
                     (

@@ -25,8 +25,12 @@ All notable changes to **AGENT #** (`agent-sharp`) are documented in this file.
   - Added Plan Mode (`app/planner.py`, `/plan <task>`, `/approve`) surfacing estimated complexity, candidate workspace files, and ordered steps before editing.
   - Upgraded `ToolRegistry` (`app/tools/registry.py`) to auto-discover and register modules in `app/tools/` and external plugin directories, with automatic `READ`/`WRITE`/`DANGEROUS` permission metadata inference.
   - Added interactive terminal REPL (`cli.py`) implementing the `Think -> Decide -> Execute -> Observe` loop with interactive permission prompts and per-turn token/cost reporting.
-- **Phase 5 — Tests, Coverage & Documentation**
-  - Added comprehensive v2 test suites (`tests/test_router_v2.py`, `tests/test_safety_v2.py`, `tests/test_memory_v2.py`, `tests/test_mcp_plan_discovery.py`) bringing total tests to 40 (all passing, 0 warnings, 87% coverage on new/upgraded v2 modules).
+- **Phase 5 — Tests, Coverage, CI, Docker & Web UI Parity**
+  - Added comprehensive v2 test suites (`tests/test_router_v2.py`, `tests/test_safety_v2.py`, `tests/test_memory_v2.py`, `tests/test_mcp_plan_discovery.py`, `tests/test_adapters_ci_v2.py`) bringing total tests to **46 passing (0 warnings)** with **93% coverage** across core v2 modules (**100%** on `app/llm/router.py`).
+  - Added Web Studio v2 controls: live topbar token/cost badge, Dry-Run / Plan Mode / Safety Gate toggles, Rollback / Memory / Usage / MCP Sync buttons, OpenAI-Compatible modal fields, progressive token streaming, and interactive Approve / Dismiss banners.
+  - Added CLI `--resume <id|last>`, `--list-sessions`, `/sessions`, and progressive token streaming in `cli.py`.
+  - Upgraded `app/memory_store.py` with domain semantic synonym expansion + character 3-gram vector cosine blended with TF-IDF and keyword overlap.
+  - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) enforcing `compileall`, `pytest -v -W default`, and an `85%+` coverage gate, plus non-root `Dockerfile` and `.dockerignore`.
   - Updated `README.md` with ASCII architecture diagram, `~/.agentsharp/config.json` example, slash commands table, test coverage report, and 2-minute demo script.
 
 ## [1.1.0] - 2026-12-29

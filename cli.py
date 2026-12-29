@@ -5,9 +5,10 @@ Supports:
 - Multi-model complexity routing (Anthropic, OpenAI, Gemini, OpenAI-compatible)
 - Three-tier Safety Gate prompts (READ=auto, WRITE=ask once, DANGEROUS=always ask)
 - Dry-run previews (/dry-run <task>), auto-rollback (/rollback), Plan Mode (/plan & /approve)
-- Long-term memory (/memory [query], /forget [key|all])
+- Long-term semantic + TF-IDF memory (/memory [query], /forget [key|all])
+- Session persistence & resume (--resume <session_id|last>, --list-sessions, /sessions)
 - MCP external server tools (/mcp)
-- Per-session token usage & USD cost reporting printed after every task
+- Progressive token streaming & per-session token/cost summary after every task
 """
 
 from __future__ import annotations
@@ -39,11 +40,27 @@ AGENT # v2.0 Terminal Commands
   /memory [query]      View MEMORY.md + saved memory, or search last 20 sessions
   /forget [key|all]    Forget one memory key or clear all saved KV memory
   /usage               Show session token usage and estimated USD cost
+  /sessions            List recent sessions you can resume with --resume <id|last>
   /mcp                 Connect configured MCP servers and list discovered tools
   /mode <name>         Switch router mode (auto, anthropic, openai, gemini, openai_compat, ensemble)
   /help                Show this help
   /exit                Exit AGENT # CLI
 """.strip()
+
+
+def resolve_session(storage: Storage, resume: str, skill_id: str, mode: str) -> Dict[str, Any]:
+    """Resume an existing session by ID or 'last', or create a fresh session."""
+    target = (resume or "").strip()
+    if target:
+        if target.lower() == "last":
+            sessions = storage.list_sessions()
+            if sessions:
+                return sessions[0]
+        else:
+            existing = storage.get_session(target)
+            if existing:
+                return existing
+    return storage.create_session(title="CLI Session", skill_id=skill_id, mode=mode)
 
 
 async def run_turn_interactive(
@@ -57,7 +74,7 @@ async def run_turn_interactive(
     auto_plan: bool = False,
     non_interactive: bool = False,
 ) -> None:
-    """Execute one turn, interactively handling WRITE/DANGEROUS approval prompts."""
+    """Execute one turn, streaming tokens and interactively handling WRITE/DANGEROUS approval prompts."""
     approve_write = False
     approve_dangerous = False
     current_prompt = prompt
@@ -66,6 +83,7 @@ async def run_turn_interactive(
         pending_approval: Optional[Dict[str, Any]] = None
         last_usage_line = ""
         final_text = ""
+        streamed_any = False
 
         async for ev in agent.run_stream(
             session_id=session_id,
@@ -95,10 +113,19 @@ async def run_turn_interactive(
                 print(f"  <- {ev.get('tool')} [{status}] ({ev.get('duration_ms', 0)}ms) {str(summary)[:160]}")
                 if res.get("dry_run") and res.get("diff"):
                     print(res["diff"])
+            elif etype == "token":
+                if not streamed_any:
+                    print()
+                    streamed_any = True
+                sys.stdout.write(str(ev.get("delta", "")))
+                sys.stdout.flush()
             elif etype == "assistant_message":
                 final_text = (ev.get("message") or {}).get("content", "")
             elif etype == "done":
                 last_usage_line = ev.get("usage_summary", "")
+
+        if streamed_any:
+            print("\n")
 
         if pending_approval and not non_interactive:
             lvl = pending_approval.get("level", "WRITE")
@@ -112,7 +139,7 @@ async def run_turn_interactive(
                     approve_dangerous = True
                 continue
 
-        if final_text:
+        if final_text and not streamed_any:
             print(f"\n{final_text}\n")
         if last_usage_line:
             print(f"--- {last_usage_line} ---\n")
@@ -122,6 +149,17 @@ async def run_turn_interactive(
 async def main_async(args: argparse.Namespace) -> int:
     cfg = Settings()
     storage = Storage(cfg.db_path)
+
+    if args.list_sessions:
+        sessions = storage.list_sessions()[:20]
+        if not sessions:
+            print("No saved sessions found.")
+            return 0
+        print("Recent AGENT # Sessions:")
+        for s in sessions:
+            print(f"  {s['id']}  [{s['mode']}]  {s['title']}")
+        return 0
+
     registry = ToolRegistry()
     registry.discover_and_register(cfg, storage)
 
@@ -148,7 +186,7 @@ async def main_async(args: argparse.Namespace) -> int:
         checkpoints=checkpoints,
     )
 
-    session = storage.create_session(title="CLI Session", skill_id=args.skill, mode=args.mode)
+    session = resolve_session(storage, args.resume, args.skill, args.mode)
     session_id = session["id"]
     mode = args.mode
 
@@ -164,7 +202,8 @@ async def main_async(args: argparse.Namespace) -> int:
         )
         return 0
 
-    print("AGENT # v2.0 Terminal — Type /help for commands, /exit to quit.")
+    resumed_note = f" (resumed {session_id})" if args.resume else f" (session {session_id})"
+    print(f"AGENT # v2.0 Terminal{resumed_note} — Type /help for commands, /exit to quit.")
     print(f"Workspace: {cfg.workspace_dir} | Tools discovered: {len(registry.list_tools_metadata())} | Mode: {mode}\n")
 
     while True:
@@ -182,6 +221,12 @@ async def main_async(args: argparse.Namespace) -> int:
             break
         if low == "/help":
             print(f"\n{HELP_TEXT}\n")
+            continue
+        if low == "/sessions":
+            for s in storage.list_sessions()[:10]:
+                marker = "*" if s["id"] == session_id else " "
+                print(f"  {marker} {s['id']} [{s['mode']}] {s['title']}")
+            print()
             continue
         if low.startswith("/mode "):
             mode = user_input[6:].strip().lower() or "auto"
@@ -213,6 +258,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--mode", default="auto", help="Router mode (auto, anthropic, openai, gemini, openai_compat, ensemble)")
     parser.add_argument("--skill", default="tri_core_studio", help="Skill pack ID")
     parser.add_argument("--dry-run", action="store_true", help="Preview file changes without mutating disk")
+    parser.add_argument("--resume", default="", help="Resume an existing session ID or 'last'")
+    parser.add_argument("--list-sessions", action="store_true", help="List recent saved sessions and exit")
     parser.add_argument("--one-shot", default="", help="Execute a single prompt non-interactively and exit")
     return parser.parse_args(argv)
 

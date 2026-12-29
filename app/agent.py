@@ -471,6 +471,12 @@ class ForgePilotAgent:
                 "Review the tool trace panel for everything completed so far."
             )
 
+        # Emit progressive token chunks for live streaming UI & CLI output
+        if final_content:
+            chunk_size = 48
+            for idx in range(0, len(final_content), chunk_size):
+                yield {"type": "token", "delta": final_content[idx : idx + chunk_size]}
+
         saved_msg = self.storage.add_message(
             session_id=session_id,
             role="assistant",
