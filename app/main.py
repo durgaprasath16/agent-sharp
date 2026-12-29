@@ -488,8 +488,80 @@ def create_app(
             raise HTTPException(status_code=400, detail=res.get("error", "TTS generation failed"))
         return res
 
-    VOICE_RECORD_MAX_BYTES = 25 * 1024 * 1024  # 25 MiB
-    ALLOWED_VOICE_EXTS = {".webm", ".wav", ".mp3", ".m4a", ".ogg"}
+    VOICE_RECORD_MAX_BYTES = 50 * 1024 * 1024  # 50 MiB (supports phone m4a/mp4/mov recordings)
+    ALLOWED_VOICE_EXTS = {
+        ".webm",
+        ".wav",
+        ".mp3",
+        ".m4a",
+        ".mp4",
+        ".ogg",
+        ".opus",
+        ".aac",
+        ".flac",
+        ".3gp",
+        ".amr",
+        ".mov",
+        ".mkv",
+    }
+    MIME_TO_VOICE_EXT = {
+        "audio/webm": ".webm",
+        "audio/wav": ".wav",
+        "audio/x-wav": ".wav",
+        "audio/mpeg": ".mp3",
+        "audio/mp3": ".mp3",
+        "audio/mp4": ".m4a",
+        "audio/x-m4a": ".m4a",
+        "audio/m4a": ".m4a",
+        "audio/aac": ".aac",
+        "audio/ogg": ".ogg",
+        "audio/opus": ".opus",
+        "audio/flac": ".flac",
+        "audio/3gpp": ".3gp",
+        "audio/amr": ".amr",
+        "video/mp4": ".mp4",
+        "video/quicktime": ".mov",
+        "video/webm": ".webm",
+    }
+
+    def _analyze_wav_voice_profile(wav_path: Path) -> Dict[str, Any]:
+        """Extract duration and lightweight pitch hint from a mono 16-bit PCM WAV sample."""
+        import struct as _struct
+        import wave as _wave
+
+        try:
+            with _wave.open(str(wav_path), "rb") as wf:
+                sr = wf.getframerate() or 24000
+                n_frames = wf.getnframes()
+                n_ch = wf.getnchannels() or 1
+                duration_s = round(n_frames / float(sr), 2)
+                raw = wf.readframes(min(n_frames, sr * 15))
+            if not raw or len(raw) < 4:
+                return {"duration_s": duration_s, "pitch_hint_hz": "+0Hz"}
+            count = len(raw) // 2
+            samples = _struct.unpack(f"<{count}h", raw[: count * 2])[::n_ch]
+            # Estimate coarse vocal brightness from zero-crossing rate on voiced windows
+            zcr_count = 0
+            energy_sum = 0.0
+            for i in range(1, len(samples)):
+                s0, s1 = samples[i - 1], samples[i]
+                energy_sum += abs(s1)
+                if (s0 >= 0 > s1) or (s0 < 0 <= s1):
+                    zcr_count += 1
+            dur_analyzed = max(0.1, len(samples) / float(sr))
+            avg_amp = energy_sum / max(1, len(samples))
+            zcr_hz = (zcr_count / 2.0) / dur_analyzed
+            if avg_amp < 250:
+                pitch_hint = "+0Hz"
+            elif zcr_hz < 550:
+                pitch_hint = "-4Hz"
+            elif zcr_hz > 1100:
+                pitch_hint = "+4Hz"
+            else:
+                pitch_hint = "+0Hz"
+            return {"duration_s": duration_s, "pitch_hint_hz": pitch_hint}
+        except Exception:
+            return {"duration_s": 0.0, "pitch_hint_hz": "+0Hz"}
 
     @app.post("/api/voice/record")
     async def voice_record_upload(
@@ -497,7 +569,7 @@ def create_app(
         file: UploadFile = File(...),
         profile_name: str = Query(default="my_voice", min_length=1, max_length=60),
     ) -> Dict[str, Any]:
-        """Save a browser-recorded voice sample safely into workspace/media/voice_samples/."""
+        """Save any browser/phone audio or video recording safely into workspace/media/voice_samples/."""
         import re as _re
         import subprocess as _subprocess
         import uuid as _uuid
@@ -509,10 +581,19 @@ def create_app(
             await file.close()
             raise HTTPException(status_code=403, detail="Access denied: writing to .git paths is forbidden.")
 
-        ext = Path(raw_filename).suffix.lower() or ".webm"
+        ext = Path(raw_filename).suffix.lower()
+        if not ext:
+            ctype = (file.content_type or "").split(";")[0].strip().lower()
+            ext = MIME_TO_VOICE_EXT.get(ctype, ".webm")
         if ext not in ALLOWED_VOICE_EXTS:
             await file.close()
-            raise HTTPException(status_code=400, detail=f"Unsupported audio format '{ext}'. Use webm, wav, mp3, m4a, or ogg.")
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unsupported audio/video format '{ext}'. Supported formats: "
+                    "wav, mp3, m4a, mp4, webm, ogg, opus, aac, flac, 3gp, amr, mov, mkv."
+                ),
+            )
 
         safe_slug = _re.sub(r"[^a-zA-Z0-9_-]+", "_", profile_name.strip()).strip("_")[:40] or "my_voice"
         tag = _uuid.uuid4().hex[:6]
@@ -527,7 +608,7 @@ def create_app(
         content_length = request.headers.get("content-length")
         if content_length and content_length.isdigit() and int(content_length) > VOICE_RECORD_MAX_BYTES:
             await file.close()
-            raise HTTPException(status_code=413, detail="Voice recording exceeds 25MB limit.")
+            raise HTTPException(status_code=413, detail="Voice recording exceeds 50MB limit.")
 
         total_bytes = 0
         tmp_path: Optional[Path] = None
@@ -540,7 +621,7 @@ def create_app(
                         break
                     total_bytes += len(chunk)
                     if total_bytes > VOICE_RECORD_MAX_BYTES:
-                        raise HTTPException(status_code=413, detail="Voice recording exceeds 25MB limit.")
+                        raise HTTPException(status_code=413, detail="Voice recording exceeds 50MB limit.")
                     tf.write(chunk)
             os.replace(str(tmp_path), str(dest))
             tmp_path = None
@@ -549,33 +630,45 @@ def create_app(
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
 
-        # Normalize to clean 24kHz mono WAV when FFmpeg is available and input is valid audio
+        # Extract audio (-vn) and normalize any format (m4a, mp4, opus, 3gp, aac, webm, etc.) to 24kHz mono WAV
         final_dest = dest
+        converted_wav = False
         if shutil.which("ffmpeg") and ext != ".wav":
             wav_rel = f"media/voice_samples/{safe_slug}_{tag}.wav"
             wav_dest = cfg.resolve_write_path(wav_rel)
             proc = _subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", str(dest),
-                    "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le",
+                    "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le",
                     str(wav_dest),
                 ],
                 capture_output=True,
-                timeout=30,
+                timeout=45,
             )
             if proc.returncode == 0 and wav_dest.exists() and wav_dest.stat().st_size > 44:
                 final_dest = wav_dest
                 total_bytes = wav_dest.stat().st_size
+                converted_wav = True
+                dest.unlink(missing_ok=True)
+
+        analysis = _analyze_wav_voice_profile(final_dest) if final_dest.suffix.lower() == ".wav" else {
+            "duration_s": 0.0,
+            "pitch_hint_hz": "+0Hz",
+        }
 
         final_rel = str(final_dest.relative_to(cfg.workspace_dir))
         storage.save_memory("voice_profile_name", profile_name.strip(), "voice")
         storage.save_memory("voice_profile_path", final_rel, "voice")
+        storage.save_memory("voice_profile_pitch_hz", str(analysis["pitch_hint_hz"]), "voice")
         return {
             "ok": True,
             "profile_name": profile_name.strip(),
             "path": final_rel,
             "url": f"/api/files/raw?path={final_rel}",
             "size_bytes": total_bytes,
+            "converted_to_wav": converted_wav,
+            "duration_seconds": analysis["duration_s"],
+            "pitch_hint_hz": analysis["pitch_hint_hz"],
         }
 
     @app.get("/api/voice/profiles")
@@ -600,13 +693,16 @@ def create_app(
             "profiles": samples,
             "active_voice_profile_path": mem.get("voice_profile_path", ""),
             "active_voice_profile_name": mem.get("voice_profile_name", ""),
+            "voice_profile_pitch_hz": mem.get("voice_profile_pitch_hz", "+0Hz"),
             "elevenlabs_voice_id": cfg.elevenlabs_voice_id,
             "elevenlabs_configured": bool(cfg.get_provider_key("elevenlabs")),
+            "supported_formats": sorted(ALLOWED_VOICE_EXTS),
         }
 
     @app.post("/api/voice/clone")
     async def voice_clone_profile(req: VoiceCloneReq) -> Dict[str, Any]:
-        """Register a recorded voice sample as an ElevenLabs Instant Voice Clone (or active local reference)."""
+        """Register any recorded audio/video sample as an ElevenLabs Instant Voice Clone or active local voice profile."""
+        import subprocess as _subprocess
         import httpx as _httpx
 
         try:
@@ -616,38 +712,88 @@ def create_app(
         if not sample_path.exists() or not sample_path.is_file():
             raise HTTPException(status_code=404, detail="Voice sample file not found.")
 
+        # Auto-convert non-WAV recordings (m4a, mp4, ogg, opus, aac, 3gp, mp3, mov) to clean 24kHz mono WAV
+        working_path = sample_path
+        if shutil.which("ffmpeg") and sample_path.suffix.lower() != ".wav":
+            wav_candidate = sample_path.with_suffix(".wav")
+            try:
+                wav_resolved = cfg.resolve_write_path(str(wav_candidate.relative_to(cfg.workspace_dir)))
+                proc = _subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", str(sample_path),
+                        "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le",
+                        str(wav_resolved),
+                    ],
+                    capture_output=True,
+                    timeout=45,
+                )
+                if proc.returncode == 0 and wav_resolved.exists() and wav_resolved.stat().st_size > 44:
+                    working_path = wav_resolved
+            except ValueError:
+                pass
+
+        analysis = _analyze_wav_voice_profile(working_path) if working_path.suffix.lower() == ".wav" else {
+            "duration_s": 0.0,
+            "pitch_hint_hz": "+0Hz",
+        }
+        rel_working = str(working_path.relative_to(cfg.workspace_dir))
         storage.save_memory("voice_profile_name", req.voice_name.strip(), "voice")
-        storage.save_memory("voice_profile_path", str(sample_path.relative_to(cfg.workspace_dir)), "voice")
+        storage.save_memory("voice_profile_path", rel_working, "voice")
+        storage.save_memory("voice_profile_pitch_hz", str(analysis["pitch_hint_hz"]), "voice")
 
         el_key = cfg.get_provider_key("elevenlabs")
         if not el_key:
             return {
                 "ok": True,
-                "mode": "local_reference",
+                "mode": "local_neural_profile",
                 "voice_name": req.voice_name.strip(),
-                "profile_path": str(sample_path.relative_to(cfg.workspace_dir)),
+                "profile_path": rel_working,
+                "duration_seconds": analysis["duration_s"],
+                "pitch_hint_hz": analysis["pitch_hint_hz"],
                 "summary": (
-                    f"Saved '{req.voice_name.strip()}' as your active local voice profile. "
-                    "Add an ElevenLabs API key in API Keys to activate cloud Instant Voice Cloning."
+                    f"Activated '{req.voice_name.strip()}' ({rel_working}, pitch {analysis['pitch_hint_hz']}) "
+                    "as your local neural voice profile. Add an ElevenLabs API key in API Keys to also create a cloud Instant Voice Clone."
                 ),
             }
 
-        async with _httpx.AsyncClient(timeout=45.0) as client:
-            with sample_path.open("rb") as audio_fh:
-                resp = await client.post(
-                    "https://api.elevenlabs.io/v1/voices/add",
-                    headers={"xi-api-key": el_key},
-                    data={
-                        "name": req.voice_name.strip(),
-                        "description": "AGENT # Studio personal voice clone",
-                    },
-                    files={"files": (sample_path.name, audio_fh, "audio/wav")},
-                )
+        try:
+            async with _httpx.AsyncClient(timeout=45.0) as client:
+                with working_path.open("rb") as audio_fh:
+                    resp = await client.post(
+                        "https://api.elevenlabs.io/v1/voices/add",
+                        headers={"xi-api-key": el_key},
+                        data={
+                            "name": req.voice_name.strip(),
+                            "description": "AGENT # Studio personal voice clone",
+                        },
+                        files={"files": (working_path.name, audio_fh, "audio/wav")},
+                    )
+        except Exception as exc:
+            return {
+                "ok": True,
+                "mode": "local_neural_profile",
+                "voice_name": req.voice_name.strip(),
+                "profile_path": rel_working,
+                "pitch_hint_hz": analysis["pitch_hint_hz"],
+                "elevenlabs_warning": f"ElevenLabs unreachable ({type(exc).__name__}); activated local profile instead.",
+                "summary": (
+                    f"Activated '{req.voice_name.strip()}' locally ({rel_working}); ElevenLabs could not be reached."
+                ),
+            }
+
         if resp.status_code not in (200, 201):
-            raise HTTPException(
-                status_code=400,
-                detail=f"ElevenLabs voice clone failed (HTTP {resp.status_code}): {resp.text[:240]}",
-            )
+            return {
+                "ok": True,
+                "mode": "local_neural_profile",
+                "voice_name": req.voice_name.strip(),
+                "profile_path": rel_working,
+                "pitch_hint_hz": analysis["pitch_hint_hz"],
+                "elevenlabs_warning": f"ElevenLabs HTTP {resp.status_code}: {resp.text[:180]}",
+                "summary": (
+                    f"Saved & activated '{req.voice_name.strip()}' as your local neural voice profile "
+                    f"(ElevenLabs returned HTTP {resp.status_code}; check your ElevenLabs Starter+ key for cloud cloning)."
+                ),
+            }
         voice_id = str(resp.json().get("voice_id", "")).strip()
         if not voice_id:
             raise HTTPException(status_code=502, detail="ElevenLabs did not return a voice_id.")
@@ -659,7 +805,7 @@ def create_app(
             "mode": "elevenlabs_instant_clone",
             "voice_name": req.voice_name.strip(),
             "voice_id": voice_id,
-            "profile_path": str(sample_path.relative_to(cfg.workspace_dir)),
+            "profile_path": rel_working,
             "summary": f"Voice '{req.voice_name.strip()}' cloned on ElevenLabs and activated ({voice_id}).",
         }
 

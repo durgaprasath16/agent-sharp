@@ -1379,13 +1379,25 @@ function bindEvents() {
     }
   }
 
+  function detectRecordingExt(mimeType) {
+    const m = String(mimeType || "").toLowerCase();
+    if (m.includes("mp4") || m.includes("m4a")) return "m4a";
+    if (m.includes("ogg") || m.includes("opus")) return "ogg";
+    if (m.includes("wav")) return "wav";
+    if (m.includes("mpeg") || m.includes("mp3")) return "mp3";
+    return "webm";
+  }
+
   async function uploadRecordedVoice() {
     if (voiceRec.savedPath) return voiceRec.savedPath;
     if (!voiceRec.blob) throw new Error("No recorded audio available.");
     const profileName = ($("#voice-profile-name")?.value || "My Voice").trim() || "My Voice";
     const fd = new FormData();
-    const ext = voiceRec.blob.type.includes("ogg") ? "ogg" : "webm";
-    fd.append("file", voiceRec.blob, `voice_sample.${ext}`);
+    const fileName =
+      voiceRec.blob instanceof File && voiceRec.blob.name
+        ? voiceRec.blob.name
+        : `voice_sample.${detectRecordingExt(voiceRec.blob.type)}`;
+    fd.append("file", voiceRec.blob, fileName);
     const res = await api(`/api/voice/record?profile_name=${encodeURIComponent(profileName)}`, {
       method: "POST",
       body: fd,
@@ -1395,6 +1407,27 @@ function bindEvents() {
     await Promise.all([loadFiles(), loadMemory()]);
     return res.path;
   }
+
+  $("#voice-sample-file-input")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    resetVoiceRecorderUI();
+    voiceRec.blob = file;
+    voiceRec.objectUrl = URL.createObjectURL(file);
+    const audioEl = $("#voice-rec-audio");
+    if (audioEl) {
+      audioEl.src = voiceRec.objectUrl;
+      audioEl.classList.remove("hidden");
+    }
+    $("#voice-recorder-bar")?.classList.remove("hidden");
+    $("#voice-rec-dot")?.classList.add("stopped");
+    $("#voice-rec-timer").textContent = `${Math.max(1, Math.round(file.size / 1024))} KB`;
+    $("#voice-rec-status").textContent = `Loaded "${file.name}" — click Save Sample or Clone & Activate:`;
+    $("#btn-stop-voice-rec")?.classList.add("hidden");
+    $("#btn-save-voice-rec")?.classList.remove("hidden");
+    $("#btn-clone-voice-rec")?.classList.remove("hidden");
+  });
 
   $("#btn-rec-voice")?.addEventListener("click", () => {
     if (voiceRec.recorder && voiceRec.recorder.state === "recording") {
@@ -1411,7 +1444,7 @@ function bindEvents() {
   $("#btn-discard-voice-rec")?.addEventListener("click", resetVoiceRecorderUI);
   $("#btn-save-voice-rec")?.addEventListener("click", async () => {
     try {
-      $("#voice-rec-status").textContent = "Saving studio WAV voice sample...";
+      $("#voice-rec-status").textContent = "Converting & saving studio WAV voice sample...";
       const relPath = await uploadRecordedVoice();
       $("#voice-rec-status").textContent = `Saved: ${relPath}`;
     } catch (err) {
@@ -1420,7 +1453,7 @@ function bindEvents() {
   });
   $("#btn-clone-voice-rec")?.addEventListener("click", async () => {
     try {
-      $("#voice-rec-status").textContent = "Uploading & activating voice clone...";
+      $("#voice-rec-status").textContent = "Uploading, normalizing WAV & activating voice clone...";
       const relPath = await uploadRecordedVoice();
       const voiceName = ($("#voice-profile-name")?.value || "My Voice").trim() || "My Voice";
       const res = await api("/api/voice/clone", {
