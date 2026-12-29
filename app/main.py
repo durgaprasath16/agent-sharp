@@ -1,15 +1,20 @@
-"""FastAPI application serving the ForgePilot API, SSE chat stream, media assets, and web studio UI."""
+"""FastAPI application serving the AGENT # API, SSE chat stream, media assets, and web studio UI."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
 import shutil
+import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,6 +28,90 @@ from app.tools.dev_tools import register_dev_tools
 from app.tools.media_tools import register_media_tools
 from app.tools.registry import ToolRegistry
 from app.tools.workflow_tools import register_workflow_tools
+
+
+MEDIA_SESSION_COOKIE = "agent_media_session"
+UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MiB
+
+
+# ---------- Security Helpers ----------
+
+
+def _require_access_token(cfg: Settings) -> str:
+    token = (cfg.access_token or "").strip()
+    if not token:
+        raise RuntimeError(
+            "FORGEPILOT_ACCESS_TOKEN must be set to a non-empty secret before starting AGENT #."
+        )
+    return token
+
+
+def _media_cookie_value(access_token: str) -> str:
+    return hmac.new(
+        access_token.encode("utf-8"),
+        b"agent-sharp:media-session:v1",
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _extract_hostname(host_header: str) -> Optional[str]:
+    raw = (host_header or "").strip().lower()
+    if not raw or any(c.isspace() for c in raw) or "/" in raw or "@" in raw:
+        return None
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end == -1:
+            return None
+        host = raw[: end + 1]
+        rest = raw[end + 1 :]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return None
+        return host
+    if ":" in raw:
+        host, port = raw.rsplit(":", 1)
+        if not port.isdigit():
+            return None
+        return host or None
+    return raw
+
+
+def _is_allowed_host(host_header: str, allowed_hosts: tuple[str, ...]) -> bool:
+    hostname = _extract_hostname(host_header)
+    if not hostname:
+        return False
+    return hostname in allowed_hosts
+
+
+def _is_allowed_origin(
+    origin_header: str,
+    request_host_header: str,
+    allowed_hosts: tuple[str, ...],
+) -> bool:
+    raw_origin = (origin_header or "").strip()
+    if not raw_origin:
+        return True
+    try:
+        parsed = urlsplit(raw_origin)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return False
+    if parsed.path not in ("", "/"):
+        return False
+    origin_netloc = parsed.netloc.lower()
+    if not _is_allowed_host(origin_netloc, allowed_hosts):
+        return False
+    req_host = (request_host_header or "").strip().lower()
+    return origin_netloc == req_host
+
+
+def _extract_request_token(request: Request) -> str:
+    auth = request.headers.get("authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.headers.get("x-access-token", "").strip()
 
 
 # ---------- Pydantic Request Models ----------
@@ -82,31 +171,79 @@ class VoiceSpeakReq(BaseModel):
     voice_id: Optional[str] = None
 
 
-def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
+def create_app(
+    app_settings: Optional[Settings] = None,
+    *,
+    _defer_token_check: bool = False,
+) -> FastAPI:
     cfg = app_settings or default_settings
+    if not _defer_token_check:
+        _require_access_token(cfg)
+
     storage = Storage(cfg.db_path)
     registry = ToolRegistry()
     register_dev_tools(registry, cfg)
     register_media_tools(registry, cfg)
     register_content_tools(registry, cfg)
-    register_workflow_tools(registry, storage)
+    register_workflow_tools(registry, storage, cfg)
 
     router = TriCoreRouter()
     agent = ForgePilotAgent(settings=cfg, storage=storage, registry=registry, router=router)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        _require_access_token(cfg)
+        yield
 
     app = FastAPI(
         title="AGENT # — Tri-Core Personal AI Agent",
         version="1.0.0",
         description="Personal AI agent combining Gemini, OpenAI, and Anthropic for software developers & content creators.",
+        lifespan=lifespan,
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        host_header = request.headers.get("host", "")
+        if not _is_allowed_host(host_header, cfg.allowed_hosts):
+            return JSONResponse(
+                {"detail": "Forbidden: unknown or disallowed Host header."},
+                status_code=403,
+            )
+
+        origin_header = request.headers.get("origin", "")
+        if origin_header and not _is_allowed_origin(origin_header, host_header, cfg.allowed_hosts):
+            return JSONResponse(
+                {"detail": "Forbidden: foreign Origin header rejected."},
+                status_code=403,
+            )
+
+        path = request.url.path
+        if path == "/api" or path.startswith("/api/"):
+            expected_token = (cfg.access_token or "").strip()
+            if not expected_token:
+                return JSONResponse(
+                    {"detail": "Server misconfigured: FORGEPILOT_ACCESS_TOKEN is not set."},
+                    status_code=500,
+                )
+
+            provided = _extract_request_token(request)
+            authed = bool(provided) and hmac.compare_digest(provided, expected_token)
+
+            # Allow HttpOnly SameSite=Strict media cookie solely for read-only media previews
+            if not authed and request.method == "GET" and path == "/api/files/raw":
+                cookie_val = request.cookies.get(MEDIA_SESSION_COOKIE, "")
+                expected_cookie = _media_cookie_value(expected_token)
+                authed = bool(cookie_val) and hmac.compare_digest(cookie_val, expected_cookie)
+
+            if not authed:
+                return JSONResponse(
+                    {"detail": "Unauthorized: valid access token required."},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+
+        return await call_next(request)
 
     # Expose components on app.state for tests and introspection
     app.state.settings = cfg
@@ -114,6 +251,25 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
     app.state.registry = registry
     app.state.router = router
     app.state.agent = agent
+
+    # ---------- Auth Session Cookie for Browser Media Previews ----------
+
+    @app.post("/api/auth/session")
+    def establish_media_session(response: Response) -> Dict[str, Any]:
+        token = _require_access_token(cfg)
+        response.set_cookie(
+            key=MEDIA_SESSION_COOKIE,
+            value=_media_cookie_value(token),
+            httponly=True,
+            samesite="strict",
+            path="/api/files/raw",
+        )
+        return {"ok": True}
+
+    @app.post("/api/auth/logout")
+    def clear_media_session(response: Response) -> Dict[str, Any]:
+        response.delete_cookie(key=MEDIA_SESSION_COOKIE, path="/api/files/raw")
+        return {"ok": True}
 
     # ---------- System & Config ----------
 
@@ -124,6 +280,7 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
             "ffmpeg_available": bool(shutil.which("ffmpeg")),
             "ffprobe_available": bool(shutil.which("ffprobe")),
             "workspace": str(cfg.workspace_dir),
+            "shell_enabled": cfg.enable_shell,
             "providers": cfg.provider_availability(),
             "tool_count": len(registry.list_tools_metadata()),
         }
@@ -133,6 +290,7 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
         return {
             "providers": cfg.provider_availability(),
             "workspace": str(cfg.workspace_dir),
+            "shell_enabled": cfg.enable_shell,
             "skills": list_skills_dict(),
             "tools": registry.list_tools_metadata(),
         }
@@ -223,7 +381,7 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/voice/speak")
     async def voice_speak(req: VoiceSpeakReq) -> Dict[str, Any]:
-        """Generate accessible HD spoken audio via ElevenLabs for any assistant message."""
+        """Generate accessible spoken audio for any assistant message."""
         import uuid as _uuid
 
         out_rel = f"media/tts_{_uuid.uuid4().hex[:8]}.mp3"
@@ -278,6 +436,11 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/workflows")
     def save_workflow(req: SaveWorkflowReq) -> Dict[str, Any]:
+        if not cfg.enable_shell and any(step.get("tool") == "run_shell" for step in req.steps):
+            raise HTTPException(
+                status_code=403,
+                detail="Workflow step 'run_shell' is disabled by default. Set FORGEPILOT_ENABLE_SHELL=true to opt in.",
+            )
         return {"workflow": storage.save_workflow(req.name, req.description, req.steps)}
 
     @app.post("/api/workflows/{workflow_id}/run")
@@ -315,6 +478,7 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/files/upload")
     async def upload_file(
+        request: Request,
         file: UploadFile = File(...),
         folder: str = Query(default="media"),
     ) -> Dict[str, Any]:
@@ -322,16 +486,45 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
         clean_name = Path(file.filename or "upload.bin").name
         dest = cfg.resolve_workspace_path(f"{safe_folder}/{clean_name}")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        content = await file.read()
-        if len(content) > 100 * 1024 * 1024:
+
+        max_bytes = cfg.max_upload_bytes
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+            await file.close()
             raise HTTPException(status_code=413, detail="File exceeds 100MB upload limit.")
-        dest.write_bytes(content)
+
+        total_bytes = 0
+        tmp_path: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=str(dest.parent), prefix=".upload_", delete=False
+            ) as tf:
+                tmp_path = Path(tf.name)
+                while True:
+                    chunk = await file.read(UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="File exceeds 100MB upload limit.",
+                        )
+                    tf.write(chunk)
+
+            os.replace(str(tmp_path), str(dest))
+            tmp_path = None
+        finally:
+            await file.close()
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+
         rel = str(dest.relative_to(cfg.workspace_dir))
         return {
             "ok": True,
             "path": rel,
             "url": f"/api/files/raw?path={rel}",
-            "size_bytes": len(content),
+            "size_bytes": total_bytes,
         }
 
     @app.get("/api/files/raw")
@@ -360,4 +553,4 @@ def create_app(app_settings: Optional[Settings] = None) -> FastAPI:
     return app
 
 
-app = create_app()
+app = create_app(_defer_token_check=True)

@@ -22,13 +22,13 @@ def tool_env(tmp_path: Path):
     register_dev_tools(registry, cfg)
     register_media_tools(registry, cfg)
     register_content_tools(registry, cfg)
-    register_workflow_tools(registry, storage)
+    register_workflow_tools(registry, storage, cfg)
     return cfg, storage, registry
 
 
 @pytest.mark.asyncio
 async def test_dev_tools_and_workspace_sandbox(tool_env):
-    _, _, reg = tool_env
+    cfg, _, reg = tool_env
 
     w = await reg.execute("write_file", {"path": "projects/hello.py", "content": "def greet():\n    return 'hi'\n"})
     assert w["ok"] is True
@@ -46,8 +46,15 @@ async def test_dev_tools_and_workspace_sandbox(tool_env):
     assert escape["ok"] is False
     assert "Access denied" in escape["error"]
 
-    # Blocked dangerous shell command
-    blocked = await reg.execute("run_shell", {"command": "sudo ls"})
+    # run_shell is disabled by default (not even registered)
+    disabled = await reg.execute("run_shell", {"command": "echo hi"})
+    assert disabled["ok"] is False
+
+    # When explicitly opted in, dangerous shell commands are still blocked
+    opt_in_cfg = Settings(workspace_dir=cfg.workspace_dir, db_path=cfg.db_path, enable_shell=True)
+    opt_in_reg = ToolRegistry()
+    register_dev_tools(opt_in_reg, opt_in_cfg)
+    blocked = await opt_in_reg.execute("run_shell", {"command": "sudo ls"})
     assert blocked["ok"] is False
     assert "guardrails" in blocked["error"]
 

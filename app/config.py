@@ -31,6 +31,15 @@ def _load_dotenv_file(env_path: Path) -> None:
 _load_dotenv_file(BASE_DIR / ".env")
 
 
+def _parse_allowed_hosts(raw: str) -> tuple[str, ...]:
+    hosts = [h.strip().lower() for h in raw.split(",") if h.strip()]
+    return tuple(hosts) if hosts else ("127.0.0.1", "localhost", "[::1]")
+
+
+def _parse_bool(raw: str) -> bool:
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass
 class Settings:
     """Runtime settings with support for live API key updates without restart."""
@@ -41,6 +50,18 @@ class Settings:
         ).resolve()
     )
     db_path: Path = field(default_factory=lambda: (DATA_DIR / "forgepilot.db").resolve())
+    access_token: str = field(
+        default_factory=lambda: os.environ.get("FORGEPILOT_ACCESS_TOKEN", "").strip()
+    )
+    enable_shell: bool = field(
+        default_factory=lambda: _parse_bool(os.environ.get("FORGEPILOT_ENABLE_SHELL", "false"))
+    )
+    allowed_hosts: tuple[str, ...] = field(
+        default_factory=lambda: _parse_allowed_hosts(
+            os.environ.get("FORGEPILOT_ALLOWED_HOSTS", "127.0.0.1,localhost,[::1]")
+        )
+    )
+    max_upload_bytes: int = 100 * 1024 * 1024
     gemini_model: str = field(
         default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
     )
@@ -56,6 +77,7 @@ class Settings:
     _runtime_keys: Dict[str, str] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
+        self.access_token = (self.access_token or "").strip()
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
         (self.workspace_dir / "media").mkdir(parents=True, exist_ok=True)
         (self.workspace_dir / "scripts").mkdir(parents=True, exist_ok=True)

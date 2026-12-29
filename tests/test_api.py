@@ -1,4 +1,4 @@
-"""API endpoint and SSE streaming integration tests for ForgePilot FastAPI app."""
+"""API endpoint and SSE streaming integration tests for AGENT # FastAPI app."""
 
 from __future__ import annotations
 
@@ -9,10 +9,22 @@ from app.config import Settings
 from app.main import create_app
 
 
-def _make_client(tmp_path: Path) -> TestClient:
-    cfg = Settings(workspace_dir=tmp_path / "ws", db_path=tmp_path / "data" / "api.db")
+TEST_TOKEN = "test-secret-access-token-12345"
+
+
+def _make_client(tmp_path: Path, **overrides) -> TestClient:
+    cfg = Settings(
+        workspace_dir=tmp_path / "ws",
+        db_path=tmp_path / "data" / "api.db",
+        access_token=overrides.pop("access_token", TEST_TOKEN),
+        **overrides,
+    )
     app = create_app(cfg)
-    return TestClient(app)
+    return TestClient(
+        app,
+        base_url="http://127.0.0.1:8000",
+        headers={"Authorization": f"Bearer {cfg.access_token}"},
+    )
 
 
 def test_health_config_and_static_ui(tmp_path: Path):
@@ -23,10 +35,12 @@ def test_health_config_and_static_ui(tmp_path: Path):
     assert "AGENT #" in r.text
     assert 'id="btn-mic"' in r.text
     assert 'id="btn-voice-toggle"' in r.text
+    assert 'id="auth-modal"' in r.text
 
     h = client.get("/api/health").json()
     assert h["status"] == "ok"
     assert h["ffmpeg_available"] is True
+    assert h["shell_enabled"] is False
     assert h["tool_count"] >= 20
 
     cfg = client.get("/api/config").json()

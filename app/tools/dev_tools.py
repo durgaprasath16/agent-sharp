@@ -1,4 +1,4 @@
-"""Developer workflow tools: files, code search, sandboxed shell commands, and git."""
+"""Developer workflow tools: files, code search, opt-in shell commands, and git."""
 
 from __future__ import annotations
 
@@ -22,6 +22,47 @@ BLOCKED_SHELL_PATTERNS = [
     r"\breboot\b",
     r":\(\)\s*\{\s*:\|:\s*&\s*\};:",
 ]
+
+SAFE_SUBPROCESS_ENV_KEYS = {
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+}
+
+SENSITIVE_ENV_MARKERS = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASS",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+)
+
+
+def build_sanitized_subprocess_env() -> Dict[str, str]:
+    """Return a minimal subprocess environment with all API keys and secrets removed."""
+    clean: Dict[str, str] = {}
+    for k, v in os.environ.items():
+        upper = k.upper()
+        if any(marker in upper for marker in SENSITIVE_ENV_MARKERS):
+            continue
+        if k in SAFE_SUBPROCESS_ENV_KEYS:
+            clean[k] = v
+    clean.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    return clean
 
 
 def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
@@ -135,19 +176,27 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         }
 
     async def run_shell(command: str, timeout_seconds: int = 20) -> Dict[str, Any]:
+        if not settings.enable_shell:
+            return {
+                "ok": False,
+                "error": "Shell execution is disabled by default. Set FORGEPILOT_ENABLE_SHELL=true to opt in.",
+            }
+
         cmd = command.strip()
         if not cmd:
             return {"ok": False, "error": "Command cannot be empty."}
         for pat in BLOCKED_SHELL_PATTERNS:
             if re.search(pat, cmd, re.IGNORECASE):
-                return {"ok": False, "error": "Command blocked by ForgePilot safety guardrails."}
+                return {"ok": False, "error": "Command blocked by AGENT # safety guardrails."}
 
         timeout = max(1, min(timeout_seconds, 60))
+        safe_env = build_sanitized_subprocess_env()
 
         def _exec() -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                ["bash", "-lc", cmd],
+                ["bash", "--noprofile", "--norc", "-c", cmd],
                 cwd=str(settings.workspace_dir),
+                env=safe_env,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -168,10 +217,13 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
             return {"ok": False, "error": f"Command timed out after {timeout}s."}
 
     async def git_status_diff(include_diff: bool = False) -> Dict[str, Any]:
+        safe_env = build_sanitized_subprocess_env()
+
         def _run_git(args: List[str]) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
                 ["git", *args],
                 cwd=str(settings.workspace_dir),
+                env=safe_env,
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -182,7 +234,7 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
             return {
                 "ok": True,
                 "is_git_repo": False,
-                "summary": "Workspace is not initialized as a Git repository yet. You can run `git init` via run_shell.",
+                "summary": "Workspace is not initialized as a Git repository yet.",
             }
 
         status = await asyncio.to_thread(_run_git, ["status", "--short", "--branch"])
@@ -201,7 +253,7 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
 
     registry.register(
         name="list_files",
-        description="List files and folders inside the ForgePilot workspace.",
+        description="List files and folders inside the AGENT # workspace.",
         category="dev",
         parameters={
             "type": "object",
@@ -256,20 +308,24 @@ def register_dev_tools(registry: ToolRegistry, settings: Settings) -> None:
         },
         handler=search_code,
     )
-    registry.register(
-        name="run_shell",
-        description="Execute a shell command safely inside the workspace directory (e.g., pytest, python3, git).",
-        category="dev",
-        parameters={
-            "type": "object",
-            "properties": {
-                "command": {"type": "string", "description": "Bash command to run inside the workspace."},
-                "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (max 60)."},
+    if settings.enable_shell:
+        registry.register(
+            name="run_shell",
+            description=(
+                "Execute a host shell command inside the workspace directory (opt-in via FORGEPILOT_ENABLE_SHELL=true; "
+                "not OS-sandboxed; API keys are stripped from the environment)."
+            ),
+            category="dev",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Bash command to run inside the workspace."},
+                    "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (max 60)."},
+                },
+                "required": ["command"],
             },
-            "required": ["command"],
-        },
-        handler=run_shell,
-    )
+            handler=run_shell,
+        )
     registry.register(
         name="git_status_diff",
         description="Check git branch, modified files, and optional diff summary in the workspace.",
