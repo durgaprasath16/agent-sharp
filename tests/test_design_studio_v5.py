@@ -54,6 +54,10 @@ def test_design_tools_auto_discovered_and_block_dot_git_writes(tmp_path: Path) -
         assert tool is not None
         assert tool.definition.permission == "WRITE"
         assert tool.definition.category == "design"
+    critic = reg.get_tool("critique_and_score_design")
+    assert critic is not None
+    assert critic.definition.permission == "READ"
+    assert critic.definition.category == "design"
 
     # Every design/motion write tool must refuse .git paths
     r1 = asyncio.run(reg.execute("create_brand_kit", {"brand_name": "X", "output_dir": ".git/kits"}))
