@@ -89,6 +89,20 @@ class Storage:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS usage_log (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    complexity TEXT NOT NULL DEFAULT 'medium',
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
                 """
             )
 
@@ -411,3 +425,112 @@ class Storage:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM workflows WHERE id = ?", (workflow_id,))
             return cur.rowcount > 0
+
+    # ---------- Usage & Cost Tracking ----------
+
+    def record_usage(
+        self,
+        session_id: str,
+        provider: str,
+        model: str,
+        complexity: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        estimated_cost_usd: float,
+    ) -> Dict[str, Any]:
+        uid = f"use_{uuid.uuid4().hex[:10]}"
+        now = _utc_now()
+        pt = max(0, int(prompt_tokens))
+        ct = max(0, int(completion_tokens))
+        tt = pt + ct
+        cost = round(float(estimated_cost_usd), 6)
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO usage_log
+                    (id, session_id, provider, model, complexity, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (uid, session_id, provider, model, complexity, pt, ct, tt, cost, now),
+            )
+        return {
+            "id": uid,
+            "session_id": session_id,
+            "provider": provider,
+            "model": model,
+            "complexity": complexity,
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": tt,
+            "estimated_cost_usd": cost,
+            "created_at": now,
+        }
+
+    def get_session_usage(self, session_id: str) -> Dict[str, Any]:
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                    COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(estimated_cost_usd), 0.0) AS estimated_cost_usd,
+                    COUNT(*) AS calls
+                FROM usage_log
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            by_model_rows = conn.execute(
+                """
+                SELECT provider, model,
+                    SUM(total_tokens) AS total_tokens,
+                    SUM(estimated_cost_usd) AS estimated_cost_usd,
+                    COUNT(*) AS calls
+                FROM usage_log
+                WHERE session_id = ?
+                GROUP BY provider, model
+                """,
+                (session_id,),
+            ).fetchall()
+            return {
+                "session_id": session_id,
+                "prompt_tokens": int(row["prompt_tokens"]) if row else 0,
+                "completion_tokens": int(row["completion_tokens"]) if row else 0,
+                "total_tokens": int(row["total_tokens"]) if row else 0,
+                "estimated_cost_usd": round(float(row["estimated_cost_usd"]), 6) if row else 0.0,
+                "calls": int(row["calls"]) if row else 0,
+                "by_model": [dict(r) for r in by_model_rows],
+            }
+
+    # ---------- Long-Term Memory Helpers ----------
+
+    def clear_all_memory(self) -> int:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM memory")
+            return cur.rowcount
+
+    def get_recent_conversation_corpus(self, limit_sessions: int = 20) -> List[Dict[str, Any]]:
+        with self._conn() as conn:
+            sess_rows = conn.execute(
+                "SELECT id, title, updated_at FROM sessions ORDER BY updated_at DESC LIMIT ?",
+                (max(1, limit_sessions),),
+            ).fetchall()
+            corpus: List[Dict[str, Any]] = []
+            for sr in sess_rows:
+                msg_rows = conn.execute(
+                    "SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at ASC LIMIT 30",
+                    (sr["id"],),
+                ).fetchall()
+                if not msg_rows:
+                    continue
+                combined = "\n".join(f"{mr['role']}: {mr['content'][:400]}" for mr in msg_rows)
+                corpus.append(
+                    {
+                        "session_id": sr["id"],
+                        "title": sr["title"],
+                        "updated_at": sr["updated_at"],
+                        "text": combined,
+                    }
+                )
+            return corpus

@@ -66,17 +66,19 @@
         <div class="topbar-left">
           <h1 class="page-heading" id="topbar-title">Studio Chat</h1>
           <span class="meta-tag" id="topbar-tools-badge">23 tools active</span>
+          <span class="meta-tag usage-tag" id="topbar-usage-badge" title="Cumulative session tokens and estimated cost">0 tok · $0.00000</span>
         </div>
 
         <div class="topbar-controls">
           <label class="mode-control" for="mode-select">
             <span class="mode-label">Router</span>
             <select id="mode-select" class="select-compact" aria-label="Select LLM Router Mode">
-              <option value="auto">Tri-Core Auto (Best Fit)</option>
-              <option value="ensemble">Combine All 3 (Ensemble)</option>
+              <option value="auto">Tri-Core Auto (Complexity)</option>
+              <option value="ensemble">Combine All (Ensemble)</option>
               <option value="anthropic">Anthropic Claude</option>
               <option value="gemini">Google Gemini</option>
               <option value="openai">OpenAI GPT</option>
+              <option value="openai_compat">OpenAI-Compatible</option>
               <option value="local">Local Tool Runner</option>
             </select>
           </label>
@@ -100,19 +102,68 @@
           <!-- Messages rendered dynamically -->
         </div>
 
+        <div class="approval-banner hidden" id="approval-banner" role="alert">
+          <div class="approval-copy">
+            <strong id="approval-title">Approval Required</strong>
+            <span id="approval-desc">Review before executing.</span>
+          </div>
+          <div class="approval-actions">
+            <button type="button" class="btn-primary" id="btn-approval-accept">Approve &amp; Execute</button>
+            <button type="button" class="btn-secondary" id="btn-approval-dismiss">Dismiss</button>
+          </div>
+        </div>
+
+        <div class="voice-recorder-bar hidden" id="voice-recorder-bar" role="region" aria-label="Voice Recorder for Cloning">
+          <div class="voice-rec-left">
+            <span class="rec-dot" id="voice-rec-dot" aria-hidden="true"></span>
+            <strong id="voice-rec-status">Recording voice sample...</strong>
+            <span class="rec-timer" id="voice-rec-timer">00:00</span>
+            <audio id="voice-rec-audio" controls class="hidden"></audio>
+          </div>
+          <div class="voice-rec-actions">
+            <input type="text" id="voice-profile-name" class="text-input voice-name-input" value="My Voice" placeholder="Voice profile name" aria-label="Voice profile name" />
+            <button type="button" class="btn-secondary" id="btn-stop-voice-rec">Stop</button>
+            <button type="button" class="btn-secondary hidden" id="btn-save-voice-rec">Save Sample</button>
+            <button type="button" class="btn-primary hidden" id="btn-clone-voice-rec">Clone &amp; Activate</button>
+            <button type="button" class="btn-ghost-sm" id="btn-discard-voice-rec" title="Discard recording">&times;</button>
+          </div>
+        </div>
+
         <form class="composer" id="chat-form">
+          <div class="v2-toolbar" aria-label="Agent safety and mode controls">
+            <label class="toggle-chip" title="Preview unified file diffs without modifying disk">
+              <input type="checkbox" id="toggle-dry-run" />
+              <span>Dry-Run</span>
+            </label>
+            <label class="toggle-chip" title="Generate a reviewable execution plan before editing files">
+              <input type="checkbox" id="toggle-plan-mode" />
+              <span>Plan Mode</span>
+            </label>
+            <label class="toggle-chip" title="Enforce 3-tier READ/WRITE/DANGEROUS approval prompts">
+              <input type="checkbox" id="toggle-safety-gate" />
+              <span>Safety Gate</span>
+            </label>
+            <span class="toolbar-sep" aria-hidden="true"></span>
+            <button type="button" class="toolbar-btn" id="btn-quick-rollback" title="Restore workspace to last pre-write checkpoint">Rollback</button>
+            <button type="button" class="toolbar-btn" id="btn-quick-memory" title="Inspect MEMORY.md and recent session recall">Memory</button>
+            <button type="button" class="toolbar-btn" id="btn-quick-usage" title="Show token usage and estimated USD cost">Usage</button>
+            <button type="button" class="toolbar-btn" id="btn-connect-mcp" title="Connect configured MCP servers">MCP Sync</button>
+          </div>
           <div class="composer-row">
             <label class="upload-trigger" for="chat-file-upload" title="Upload video, audio, image, or code file into workspace">
               <input type="file" id="chat-file-upload" hidden />
               <span>+ File</span>
             </label>
-            <button type="button" class="btn-mic" id="btn-mic" aria-pressed="false" aria-label="Start voice input (Alt+M)" title="Dictate prompt by voice (Alt+M)">
+            <button type="button" class="btn-mic" id="btn-mic" aria-pressed="false" aria-label="Start voice dictation (Alt+M)" title="Dictate text by voice (Alt+M)">
               Mic
+            </button>
+            <button type="button" class="btn-rec-voice" id="btn-rec-voice" aria-pressed="false" aria-label="Record raw voice audio for cloning" title="Record your real voice sample (30-60s) for voice cloning">
+              Rec Voice
             </button>
             <textarea
               id="chat-input"
               rows="1"
-              placeholder="Ask AGENT # by text or click Mic (Alt+M) for hands-free voice commands..."
+              placeholder="Ask AGENT # or run /plan, /dry-run, /rollback, /memory, /usage (Alt+M for Voice)..."
               aria-label="Message AGENT #"
             ></textarea>
             <button type="submit" class="btn-send" id="btn-send">Send</button>
@@ -284,6 +335,18 @@
             <input type="password" id="key-openai" class="text-input" placeholder="OPENAI_API_KEY (leave blank to keep current)" autocomplete="off" />
             <input type="text" id="model-openai" class="text-input model-input" placeholder="gpt-6.2-sol" />
           </div>
+        </div>
+
+        <div class="provider-field-group">
+          <div class="provider-field-head">
+            <strong>OpenAI-Compatible (Ollama / vLLM / Groq / OpenRouter)</strong>
+            <span class="status-pill" id="status-openai_compat">Not set</span>
+          </div>
+          <div class="field-pair">
+            <input type="text" id="url-openai-compat" class="text-input" placeholder="Base URL (e.g. http://127.0.0.1:11434/v1)" autocomplete="off" />
+            <input type="text" id="model-openai-compat" class="text-input model-input" placeholder="llama3.2" />
+          </div>
+          <input type="password" id="key-openai-compat" class="text-input" placeholder="OPENAI_COMPAT_API_KEY (optional for local servers)" autocomplete="off" />
         </div>
 
         <div class="provider-field-group">

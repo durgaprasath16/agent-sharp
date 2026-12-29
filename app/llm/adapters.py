@@ -1,4 +1,4 @@
-"""Unified adapters for Google Gemini, OpenAI, Anthropic Claude, and Local Tool Runner."""
+"""Unified adapters for Google Gemini, OpenAI, Anthropic Claude, OpenAI-compatible APIs, and Local Runner."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from app.config import Settings
 from app.llm.types import ChatMessage, LLMResponse, ToolCall, ToolDef
+from app.llm.usage import build_usage, estimate_tokens
 
 
 def _safe_json_loads(raw: Any) -> Dict[str, Any]:
@@ -28,6 +29,10 @@ def _safe_json_loads(raw: Any) -> Dict[str, Any]:
     return {}
 
 
+def _estimate_messages_tokens(messages: List[ChatMessage]) -> int:
+    return sum(estimate_tokens(m.content) for m in messages)
+
+
 class BaseLLMAdapter(ABC):
     provider_name: str = "base"
 
@@ -42,6 +47,7 @@ class BaseLLMAdapter(ABC):
         tools: List[ToolDef],
         settings: Settings,
         temperature: float = 0.3,
+        model_override: Optional[str] = None,
     ) -> LLMResponse:
         raise NotImplementedError
 
@@ -52,11 +58,10 @@ class GeminiAdapter(BaseLLMAdapter):
     provider_name = "gemini"
 
     def is_configured(self, settings: Settings) -> bool:
-        return bool(settings.get_key("GEMINI_API_KEY"))
+        return bool(settings.get_provider_key("gemini"))
 
     @staticmethod
     def _clean_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
-        """Convert standard JSON Schema into Gemini-compatible parameter dict."""
         cleaned: Dict[str, Any] = {}
         for k, v in schema.items():
             if k in ("additionalProperties", "$schema", "default"):
@@ -75,14 +80,16 @@ class GeminiAdapter(BaseLLMAdapter):
         tools: List[ToolDef],
         settings: Settings,
         temperature: float,
+        model_override: Optional[str],
     ) -> LLMResponse:
         from google import genai
         from google.genai import types
 
-        api_key = settings.get_key("GEMINI_API_KEY")
+        api_key = settings.get_provider_key("gemini")
         if not api_key:
             raise RuntimeError("GEMINI_API_KEY is not configured.")
 
+        target_model = (model_override or settings.gemini_model).strip()
         client = genai.Client(api_key=api_key)
         system_parts: List[str] = []
         contents: List[types.Content] = []
@@ -143,7 +150,7 @@ class GeminiAdapter(BaseLLMAdapter):
 
         t0 = time.perf_counter()
         response = client.models.generate_content(
-            model=settings.gemini_model,
+            model=target_model,
             contents=contents,
             config=config,
         )
@@ -169,12 +176,23 @@ class GeminiAdapter(BaseLLMAdapter):
                             )
                         )
 
+        content_text = "\n".join(text_chunks).strip()
+        um = getattr(response, "usage_metadata", None)
+        pt = getattr(um, "prompt_token_count", None) if um else None
+        ct = getattr(um, "candidates_token_count", None) if um else None
+        usage = build_usage(
+            target_model,
+            pt if isinstance(pt, int) else _estimate_messages_tokens(messages),
+            ct if isinstance(ct, int) else estimate_tokens(content_text),
+        )
+
         return LLMResponse(
             provider="gemini",
-            model=settings.gemini_model,
-            content="\n".join(text_chunks).strip(),
+            model=target_model,
+            content=content_text,
             tool_calls=tool_calls,
             latency_ms=latency_ms,
+            usage=usage,
         )
 
     async def generate(
@@ -183,8 +201,11 @@ class GeminiAdapter(BaseLLMAdapter):
         tools: List[ToolDef],
         settings: Settings,
         temperature: float = 0.3,
+        model_override: Optional[str] = None,
     ) -> LLMResponse:
-        return await asyncio.to_thread(self._call_sync, messages, tools, settings, temperature)
+        return await asyncio.to_thread(
+            self._call_sync, messages, tools, settings, temperature, model_override
+        )
 
 
 class OpenAIAdapter(BaseLLMAdapter):
@@ -193,24 +214,27 @@ class OpenAIAdapter(BaseLLMAdapter):
     provider_name = "openai"
 
     def is_configured(self, settings: Settings) -> bool:
-        return bool(settings.get_key("OPENAI_API_KEY"))
+        return bool(settings.get_provider_key("openai"))
 
-    async def generate(
+    async def _call_openai_client(
         self,
+        *,
+        provider: str,
+        api_key: str,
+        base_url: Optional[str],
+        target_model: str,
         messages: List[ChatMessage],
         tools: List[ToolDef],
-        settings: Settings,
-        temperature: float = 0.3,
+        temperature: float,
     ) -> LLMResponse:
         from openai import AsyncOpenAI
 
-        api_key = settings.get_key("OPENAI_API_KEY")
-        if not api_key:
-            raise RuntimeError("OPENAI_API_KEY is not configured.")
+        client_kwargs: Dict[str, Any] = {"api_key": api_key, "timeout": 60.0}
+        if base_url:
+            client_kwargs["base_url"] = base_url
+        client = AsyncOpenAI(**client_kwargs)
 
-        client = AsyncOpenAI(api_key=api_key, timeout=60.0)
         oai_messages: List[Dict[str, Any]] = []
-
         for msg in messages:
             if msg.role in ("system", "user"):
                 oai_messages.append({"role": msg.role, "content": msg.content})
@@ -239,7 +263,7 @@ class OpenAIAdapter(BaseLLMAdapter):
                 )
 
         kwargs: Dict[str, Any] = {
-            "model": settings.openai_model,
+            "model": target_model,
             "messages": oai_messages,
             "temperature": temperature,
         }
@@ -273,12 +297,76 @@ class OpenAIAdapter(BaseLLMAdapter):
                     )
                 )
 
+        content_text = (choice.content or "").strip()
+        raw_usage = getattr(resp, "usage", None)
+        pt = getattr(raw_usage, "prompt_tokens", None) if raw_usage else None
+        ct = getattr(raw_usage, "completion_tokens", None) if raw_usage else None
+        usage = build_usage(
+            target_model,
+            pt if isinstance(pt, int) else _estimate_messages_tokens(messages),
+            ct if isinstance(ct, int) else estimate_tokens(content_text),
+        )
+
         return LLMResponse(
-            provider="openai",
-            model=settings.openai_model,
-            content=(choice.content or "").strip(),
+            provider=provider,
+            model=target_model,
+            content=content_text,
             tool_calls=tool_calls,
             latency_ms=latency_ms,
+            usage=usage,
+        )
+
+    async def generate(
+        self,
+        messages: List[ChatMessage],
+        tools: List[ToolDef],
+        settings: Settings,
+        temperature: float = 0.3,
+        model_override: Optional[str] = None,
+    ) -> LLMResponse:
+        api_key = settings.get_provider_key("openai")
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY is not configured.")
+        target_model = (model_override or settings.openai_model).strip()
+        return await self._call_openai_client(
+            provider="openai",
+            api_key=api_key,
+            base_url=None,
+            target_model=target_model,
+            messages=messages,
+            tools=tools,
+            temperature=temperature,
+        )
+
+
+class OpenAICompatibleAdapter(OpenAIAdapter):
+    """Any OpenAI-compatible API (Ollama, vLLM, OpenRouter, Groq, Together, LM Studio)."""
+
+    provider_name = "openai_compat"
+
+    def is_configured(self, settings: Settings) -> bool:
+        return bool(settings.openai_compat_base_url)
+
+    async def generate(
+        self,
+        messages: List[ChatMessage],
+        tools: List[ToolDef],
+        settings: Settings,
+        temperature: float = 0.3,
+        model_override: Optional[str] = None,
+    ) -> LLMResponse:
+        if not settings.openai_compat_base_url:
+            raise RuntimeError("OPENAI_COMPAT_BASE_URL is not configured.")
+        api_key = settings.get_provider_key("openai_compat") or "local-no-key-required"
+        target_model = (model_override or settings.openai_compat_model).strip()
+        return await self._call_openai_client(
+            provider="openai_compat",
+            api_key=api_key,
+            base_url=settings.openai_compat_base_url,
+            target_model=target_model,
+            messages=messages,
+            tools=tools,
+            temperature=temperature,
         )
 
 
@@ -288,7 +376,7 @@ class AnthropicAdapter(BaseLLMAdapter):
     provider_name = "anthropic"
 
     def is_configured(self, settings: Settings) -> bool:
-        return bool(settings.get_key("ANTHROPIC_API_KEY"))
+        return bool(settings.get_provider_key("anthropic"))
 
     async def generate(
         self,
@@ -296,13 +384,15 @@ class AnthropicAdapter(BaseLLMAdapter):
         tools: List[ToolDef],
         settings: Settings,
         temperature: float = 0.3,
+        model_override: Optional[str] = None,
     ) -> LLMResponse:
         from anthropic import AsyncAnthropic
 
-        api_key = settings.get_key("ANTHROPIC_API_KEY")
+        api_key = settings.get_provider_key("anthropic")
         if not api_key:
             raise RuntimeError("ANTHROPIC_API_KEY is not configured.")
 
+        target_model = (model_override or settings.anthropic_model).strip()
         client = AsyncAnthropic(api_key=api_key, timeout=60.0)
         system_parts: List[str] = []
         anth_messages: List[Dict[str, Any]] = []
@@ -333,7 +423,6 @@ class AnthropicAdapter(BaseLLMAdapter):
                     "tool_use_id": msg.tool_call_id or f"tool_{uuid.uuid4().hex[:8]}",
                     "content": msg.content,
                 }
-                # Merge consecutive tool_result blocks into a single user turn per Anthropic spec
                 if (
                     anth_messages
                     and anth_messages[-1]["role"] == "user"
@@ -344,7 +433,7 @@ class AnthropicAdapter(BaseLLMAdapter):
                     anth_messages.append({"role": "user", "content": [tool_block]})
 
         kwargs: Dict[str, Any] = {
-            "model": settings.anthropic_model,
+            "model": target_model,
             "max_tokens": 4096,
             "temperature": temperature,
             "messages": anth_messages,
@@ -379,21 +468,28 @@ class AnthropicAdapter(BaseLLMAdapter):
                     )
                 )
 
+        content_text = "\n".join(text_chunks).strip()
+        raw_usage = getattr(resp, "usage", None)
+        pt = getattr(raw_usage, "input_tokens", None) if raw_usage else None
+        ct = getattr(raw_usage, "output_tokens", None) if raw_usage else None
+        usage = build_usage(
+            target_model,
+            pt if isinstance(pt, int) else _estimate_messages_tokens(messages),
+            ct if isinstance(ct, int) else estimate_tokens(content_text),
+        )
+
         return LLMResponse(
             provider="anthropic",
-            model=settings.anthropic_model,
-            content="\n".join(text_chunks).strip(),
+            model=target_model,
+            content=content_text,
             tool_calls=tool_calls,
             latency_ms=latency_ms,
+            usage=usage,
         )
 
 
 class LocalOrchestratorAdapter(BaseLLMAdapter):
-    """Zero-error built-in local tool runner when no cloud LLM keys are set yet.
-
-    Translates natural developer & content creator intents directly into real tool calls
-    (FFmpeg, ElevenLabs, file/git ops, tasks, workflows, thumbnails) and summarizes real results.
-    """
+    """Zero-error built-in local tool runner when no cloud LLM keys are set yet."""
 
     provider_name = "local"
 
@@ -417,11 +513,11 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
         tools: List[ToolDef],
         settings: Settings,
         temperature: float = 0.3,
+        model_override: Optional[str] = None,
     ) -> LLMResponse:
         t0 = time.perf_counter()
         available = {t.name for t in tools}
 
-        # Find the latest user message and any tool outputs executed after it
         last_user_idx = -1
         for i in range(len(messages) - 1, -1, -1):
             if messages[i].role == "user":
@@ -433,13 +529,12 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
             m for m in messages[last_user_idx + 1 :] if m.role == "tool"
         ]
 
-        # Phase 2: If tools already ran for this user prompt, format a clean summary of their outputs
         if tool_results_after:
             summary_lines = ["### Execution Summary (Local Studio Runner)\n"]
             for tm in tool_results_after:
                 parsed = _safe_json_loads(tm.content)
                 ok = parsed.get("ok", True)
-                icon = "DONE" if ok else "ERROR"
+                icon = "DRY-RUN" if parsed.get("dry_run") else ("APPROVAL" if parsed.get("approval_required") else ("DONE" if ok else "ERROR"))
                 detail = (
                     parsed.get("summary")
                     or parsed.get("message")
@@ -453,18 +548,23 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
                     summary_lines.append(f"  - Saved file: `{parsed['output_path']}`")
 
             summary_lines.append(
-                "\n> **Tip:** Add a Gemini, OpenAI, or Anthropic API key in **Settings** (top-right) "
-                "to unlock full multi-LLM reasoning and Tri-Core Ensemble mode alongside all these tools."
+                "\n> **Tip:** Add a Gemini, OpenAI, Anthropic, or OpenAI-compatible API key in **Settings** "
+                "or `~/.agentsharp/config.json` to unlock full multi-LLM complexity routing."
             )
+            content_text = "\n".join(summary_lines)
             return LLMResponse(
                 provider="local",
                 model="forgepilot-local-orchestrator",
-                content="\n".join(summary_lines),
+                content=content_text,
                 tool_calls=[],
                 latency_ms=int((time.perf_counter() - t0) * 1000),
+                usage=build_usage(
+                    "forgepilot-local-orchestrator",
+                    _estimate_messages_tokens(messages),
+                    estimate_tokens(content_text),
+                ),
             )
 
-        # Phase 1: Plan real tool calls based on user intent
         lower = user_text.lower()
         planned: List[ToolCall] = []
 
@@ -472,7 +572,6 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
             if name in available:
                 planned.append(ToolCall(id=f"loc_{uuid.uuid4().hex[:10]}", name=name, arguments=args))
 
-        # Media / FFmpeg intents
         if any(k in lower for k in ["demo video", "demo clip", "sample video", "test video", "create a 6-second", "create a video"]):
             dur_match = re.search(r"(\d+)\s*[- ]?sec", lower)
             duration = int(dur_match.group(1)) if dur_match else 6
@@ -532,7 +631,6 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
                     },
                 )
 
-        # Content creator intents
         if any(k in lower for k in ["thumbnail", "cover card", "title card"]):
             title = self._extract_quoted(user_text) or "BUILD YOUR OWN AI AGENT"
             add_call(
@@ -565,7 +663,6 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
                 },
             )
 
-        # Workflow, tasks & memory intents
         if any(k in lower for k in ["remember", "save memory", "preference", "brand"]):
             add_call(
                 "save_memory",
@@ -601,8 +698,6 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
                         ],
                     },
                 )
-            elif "run" in lower:
-                add_call("list_workflows", {})
             else:
                 add_call("list_workflows", {})
 
@@ -628,7 +723,6 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
             else:
                 add_call("manage_tasks", {"action": "list"})
 
-        # Dev intents
         if any(k in lower for k in ["list file", "workspace", "folders", "what's in", "what is in"]):
             add_call("list_files", {"path": "."})
         if any(k in lower for k in ["git status", "git diff", "git"]):
@@ -646,23 +740,24 @@ class LocalOrchestratorAdapter(BaseLLMAdapter):
                 content="",
                 tool_calls=planned,
                 latency_ms=int((time.perf_counter() - t0) * 1000),
+                usage=build_usage("forgepilot-local-orchestrator", _estimate_messages_tokens(messages), 20),
             )
 
-        # General welcome/capability response if no specific tool trigger matched
+        content_text = (
+            "I'm **AGENT #**, your personal developer & content-creator AI agent — currently running in "
+            "**Local Studio Runner** mode (no cloud LLM API keys configured yet).\n\n"
+            "Available slash commands: `/plan <task>`, `/dry-run <task>`, `/rollback`, `/memory [query]`, `/forget [key|all]`, `/usage`.\n"
+            "Open **API Keys** (top-right) or edit `~/.agentsharp/config.json` to connect Anthropic, OpenAI, Gemini, or any OpenAI-compatible API."
+        )
         return LLMResponse(
             provider="local",
             model="forgepilot-local-orchestrator",
-            content=(
-                "I'm **AGENT #**, your personal developer & content-creator AI agent — currently running in "
-                "**Local Studio Runner** mode (no cloud LLM API keys configured yet).\n\n"
-                "You can already test real local tools right now, for example:\n"
-                "- **Video & Editing:** *\"Create a 6-second demo video, reframe it to 9:16 Shorts, and generate a thumbnail card\"*\n"
-                "- **Content & Voiceover:** *\"Write a Shorts script about AI agents\"* or *\"Generate a voiceover saying 'Hello builders'\"*\n"
-                "- **Dev Workspace:** *\"List workspace files and check git status\"*\n"
-                "- **Workflows & Tasks:** *\"Add 3 tasks to my sprint board and save a Shorts workflow\"*\n\n"
-                "Open **Settings** (top-right) to add your **Gemini**, **OpenAI**, and/or **Anthropic** API keys — "
-                "AGENT # will automatically combine them using **Tri-Core Auto Routing** or **Tri-Core Ensemble** mode."
-            ),
+            content=content_text,
             tool_calls=[],
             latency_ms=int((time.perf_counter() - t0) * 1000),
+            usage=build_usage(
+                "forgepilot-local-orchestrator",
+                _estimate_messages_tokens(messages),
+                estimate_tokens(content_text),
+            ),
         )
